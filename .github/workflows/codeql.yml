@@ -3,6 +3,9 @@ name: code-ql
 on:
   workflow_call:
   workflow_dispatch:
+  schedule:
+    - cron: '37 4 * * 1'
+      timezone: 'America/New_York'
 
 jobs:
   analyze:

@@ -33,6 +33,8 @@ jobs:
         with:
           node-version: 'lts/*'
 
+      # The release notes generator uses conventional-changelog-writer 8;
+      # conventionalcommits 10 requires writer 9.
       - name: Install semantic-release
         run: >-
           npm install -g
@@ -43,6 +45,7 @@ jobs:
           @semantic-release/github
           @semantic-release/release-notes-generator
           @semantic-release/changelog
+          conventional-changelog-conventionalcommits@9
 
       - name: Create release
         env:

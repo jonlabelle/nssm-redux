@@ -48,44 +48,40 @@ jobs:
           conventional-changelog-conventionalcommits@9
 
       - name: Create release
+        id: release
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -o pipefail
-          npx semantic-release --ci 2>&1 | tee "$RUNNER_TEMP/release.log"
+        run: npx semantic-release --ci
 
       - name: Write release summary
         if: always()
+        env:
+          RELEASE_OUTCOME: ${{ steps.release.outcome }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
-          if [ ! -f "$RUNNER_TEMP/release.log" ]; then
-            {
-              echo "### Release failed"
-              echo ""
-              echo "Check the job log for details."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          esc=$(printf '\033')
-          clean=$(sed "s/${esc}\[[0-9;]*m//g" "$RUNNER_TEMP/release.log")
-          version=$(echo "$clean" | grep -oP "Published release \K\S+" || true)
-
-          if [ -n "$version" ]; then
-            {
-              echo "### Released ${version}"
-              echo ""
-              echo "GitHub release created successfully."
-            } >> "$GITHUB_STEP_SUMMARY"
-          elif echo "$clean" | grep -qi "no relevant changes"; then
-            {
-              echo "### No release"
-              echo ""
-              echo "No relevant changes were detected since the last release."
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            {
-              echo "### Release failed"
-              echo ""
-              echo "Check the job log for details."
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          {
+            case "$RELEASE_OUTCOME" in
+              success)
+                if [ -n "$RELEASE_VERSION" ]; then
+                  echo "### Released ${RELEASE_VERSION}"
+                  echo ""
+                  echo "GitHub release created successfully."
+                else
+                  echo "### No release"
+                  echo ""
+                  echo "No new version was published."
+                fi
+                ;;
+              failure)
+                echo "### Release failed"
+                echo ""
+                echo "Check the job log for details."
+                ;;
+              cancelled)
+                echo "### Release cancelled"
+                ;;
+              *)
+                echo "### Release skipped"
+                ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"

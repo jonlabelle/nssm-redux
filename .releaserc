@@ -40,7 +40,8 @@
     [
       "@semantic-release/exec",
       {
-        "prepareCmd": "make release-artifacts VERSION=${nextRelease.gitTag}"
+        "prepareCmd": "make release-artifacts VERSION=${nextRelease.gitTag}",
+        "successCmd": "if [ -n \"$GITHUB_OUTPUT\" ]; then printf 'version=%s\\n' '${nextRelease.version}' >> \"$GITHUB_OUTPUT\"; fi"
       }
     ],
     [

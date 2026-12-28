@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.3](https://github.com/jonlabelle/nssm-redux/compare/v1.1.2...v1.1.3) (2026-12-28)
+
+### Dependencies
+
+* **deps-go:** bump golang.org/x/sys from 0.50.0 to 0.51.0 in the go-dependencies group ([#10](https://github.com/jonlabelle/nssm-redux/issues/10)) ([30d48e8](https://github.com/jonlabelle/nssm-redux/commit/30d48e8dcf590f0bd0de264cb221230638a18600))
+
 ## [1.1.2](https://github.com/jonlabelle/nssm-redux/compare/v1.1.1...v1.1.2) (2026-12-25)
 
 ## [1.1.1](https://github.com/jonlabelle/nssm-redux/compare/v1.1.0...v1.1.1) (2026-10-23)

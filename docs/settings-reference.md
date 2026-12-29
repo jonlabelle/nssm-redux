@@ -95,7 +95,7 @@ With `AppRedirectHook` enabled, the wrapper opens the logs before `Start/Pre` an
 
 Timestamps and online rotation use pipes. After a command exits, the wrapper drains buffered output with a two-second idle timeout and a five-second total drain budget. An output warning leaves a hook's exit code intact. Plain append-only logs use file handles, which a detached child can keep writing to after the service stops.
 
-If a log write stalls past the drain budget, the wrapper reports incomplete output and defers closing that file until Windows returns. It will not reopen the same destination while the previous operation is pending. If redirected hooks require that log, the restart fails with a log error rather than waiting indefinitely.
+If a log write stalls past the drain budget, the wrapper reports incomplete output and defers closing that file until Windows returns. If the previous operation is still pending when a restart needs that log, the wrapper reports a log error instead of launching a child without its configured output. This applies whether or not `AppRedirectHook` is enabled.
 
 | Variable                     | Meaning                                                                                                                    |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------- |

@@ -223,15 +223,13 @@ func finishService(requests <-chan svc.ChangeRequest, changes chan<- svc.Status,
 	changes <- status
 	hooks.stopRotations()
 
-	progress := make(chan time.Duration, 3)
+	progress := make(chan time.Duration)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if trigger != "" && hooks.output == nil {
-			hooks.prepareStopOutput()
-			if hooks.output != nil {
-				progress <- hookWaitHint
-			}
+		if trigger != "" && hooks.prepareStopOutput() {
+			// Even a failed reopen consumes time before Stop/Pre starts.
+			progress <- hookWaitHint
 		}
 		hooks.output.SkipRotationDelay()
 		if trigger != "" {

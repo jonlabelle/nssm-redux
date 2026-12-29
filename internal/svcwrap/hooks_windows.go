@@ -228,16 +228,17 @@ func (h *hookRunner) redirectsOutput() bool {
 	return h.cfg.RedirectHook && (h.cfg.StdoutPath != "" || h.cfg.StderrPath != "")
 }
 
-func (h *hookRunner) prepareStopOutput() {
+func (h *hookRunner) prepareStopOutput() (attempted bool) {
 	if h.output != nil || !h.redirectsOutput() || strings.TrimSpace(h.cfg.Hooks[config.HookStopPre]) == "" {
-		return
+		return false
 	}
 	output, err := runtime.OpenOutputForStop(h.cfg)
 	if err != nil {
 		h.logger.Warnf("open redirected logs for stop hook: %v", err)
-		return
+	} else {
+		h.output = output
 	}
-	h.output = output
+	return true
 }
 
 func (h *hookRunner) closeOutput() {

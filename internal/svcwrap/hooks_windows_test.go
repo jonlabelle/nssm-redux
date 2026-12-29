@@ -322,6 +322,41 @@ func TestStopCancelsHookLogPreparationDuringRestart(t *testing.T) {
 	}
 }
 
+func TestStopReportsProgressAfterFailedLogReopen(t *testing.T) {
+	t.Parallel()
+
+	service := config.Default("failed-stop-log-test")
+	service.Directory = t.TempDir()
+	service.StdoutPath = "stdout.log"
+	service.StderrPath = service.Directory // A directory cannot be opened for append.
+	service.RedirectHook = true
+	service.Hooks[config.HookStopPre] = "echo ran > stop.txt"
+	var warnings strings.Builder
+	hooks := &hookRunner{
+		cfg: service, state: &serviceState{}, serviceStart: time.Now(),
+		logger: &serviceLogger{fallback: log.New(&warnings, "", 0)},
+	}
+	changes := make(chan svc.Status, 4)
+	finishService(nil, changes, hooks, nil, "STOP")
+	if !strings.Contains(warnings.String(), "open redirected logs for stop hook") {
+		t.Fatalf("expected a log reopen warning, got %q", warnings.String())
+	}
+	if data, err := os.ReadFile(filepath.Join(service.Directory, "stop.txt")); err != nil || strings.TrimSpace(string(data)) != "ran" {
+		t.Fatalf("Stop/Pre marker = %q, %v", data, err)
+	}
+	// Initial stop, log preparation complete, and final hook cleanup.
+	for checkpoint := uint32(1); checkpoint <= 3; checkpoint++ {
+		select {
+		case status := <-changes:
+			if status.State != svc.StopPending || status.CheckPoint != checkpoint || status.WaitHint < waitHintFor(hookWaitHint) {
+				t.Fatalf("unexpected stop status at checkpoint %d: %+v", checkpoint, status)
+			}
+		default:
+			t.Fatalf("missing stop checkpoint %d", checkpoint)
+		}
+	}
+}
+
 func waitForLogArchive(t *testing.T, ctx context.Context, pattern string) string {
 	t.Helper()
 	ticker := time.NewTicker(20 * time.Millisecond)

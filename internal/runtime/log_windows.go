@@ -109,6 +109,15 @@ func configureOutput(service config.Service, dir string) (*Output, error) {
 			output.sinks = append(output.sinks, output.stderr)
 		}
 	}
+	// Piped logs open asynchronously. Reject a busy destination before
+	// launching the child, not just in the worker that opens the log.
+	if output.piped {
+		for _, sink := range output.sinks {
+			if err := sink.checkAvailable(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return output, nil
 }
 
@@ -280,11 +289,18 @@ func (s *logSink) acquire(ctx context.Context) error {
 	return nil
 }
 
+func (s *logSink) checkAvailable() error {
+	if _, busy := retiringLogs.Load(strings.ToUpper(s.path)); busy {
+		return fmt.Errorf("previous log operation still pending for %s", s.path)
+	}
+	return nil
+}
+
 func (s *logSink) prepare(ctx context.Context, rotateOnOpen bool) error {
 	s.prepareOnce.Do(func() {
 		s.prepareErr = s.control(ctx, func(ctx context.Context, timer *time.Timer) error {
-			if _, busy := retiringLogs.Load(strings.ToUpper(s.path)); busy {
-				return fmt.Errorf("previous log operation still pending for %s", s.path)
+			if err := s.checkAvailable(); err != nil {
+				return err
 			}
 			if rotateOnOpen {
 				if err := s.rotateExisting(ctx, timer); err != nil {

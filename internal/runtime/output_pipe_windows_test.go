@@ -150,6 +150,26 @@ func TestOutputDrainAndCloseBoundBlockedLogWrite(t *testing.T) {
 	if err := next.prepare(t.Context(), true); err == nil {
 		t.Fatal("reopened a destination still owned by a timed-out writer")
 	}
+
+	cmd, err := exec.LookPath("cmd.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := config.Default("blocked-restart-test")
+	service.Executable = cmd
+	service.Arguments = "/d /c exit 0"
+	service.Directory = filepath.Dir(path)
+	service.NoConsole = true
+	service.StdoutPath = "stdout.log"
+	service.StderrPath = "SLOW.log"
+	service.Logging.TimestampLog = true
+	if process, err := Start(service, nil, nil); process != nil {
+		<-process.Wait()
+		t.Fatal("launched a child while its piped stderr log was still busy")
+	} else if err == nil || !strings.Contains(err.Error(), service.StderrPath) {
+		t.Fatalf("Start() error = %v, want the busy stderr path", err)
+	}
+
 	// Releasing the write must let the worker close its handle and produce EOF.
 	go func() {
 		n, err := io.Copy(io.Discard, reader)

@@ -206,6 +206,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				status = svc.Status{State: svc.Running, Accepts: accepts}
 				changes <- status
 				hooks.RunAsync(config.HookStartPost, "START", process)
+				hooks.deliverPowerEvents(process)
 			}
 		}
 	}
@@ -287,20 +288,27 @@ func (h *serviceHandler) waitForRestartWindow(
 
 	resetThrottle := false
 	cleanupRotationQueued := false
+	readyChecks := 0
 	for {
 		idle := hooks.pendingOutputHooks()
 		var request svc.ChangeRequest
 		var ok bool
 		if restart == nil && idle == nil {
-			// Give queued controls a chance to run before launching another child.
-			select {
-			case <-h.ctx.Done():
+			if h.ctx.Err() != nil {
 				return "STOP", resetThrottle
+			}
+			// Drain at most one buffer plus a waiting sender, even if controls keep arriving.
+			if readyChecks > cap(requests) {
+				return "", resetThrottle
+			}
+			readyChecks++
+			select {
 			case request, ok = <-requests:
 			default:
 				return "", resetThrottle
 			}
 		} else {
+			readyChecks = 0
 			select {
 			case <-h.ctx.Done():
 				return "STOP", resetThrottle
@@ -337,7 +345,12 @@ func (h *serviceHandler) waitForRestartWindow(
 				hooks.handleRuntimeControl(request, nil)
 			}
 		case svc.PowerEvent:
-			hooks.handleRuntimeControl(request, nil)
+			if restart == nil && hooks.output != nil {
+				// New redirected hooks must not extend the restart wait.
+				hooks.queuePowerEvent(request.EventType)
+			} else {
+				hooks.handleRuntimeControl(request, nil)
+			}
 		}
 	}
 }

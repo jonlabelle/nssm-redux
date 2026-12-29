@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,8 @@ type hookRunner struct {
 	outputMu    sync.Mutex
 	outputHooks int
 	outputIdle  chan struct{}
+
+	pendingPowerEvents []uint32
 
 	rotationCtx     context.Context
 	cancelRotation  context.CancelFunc
@@ -115,6 +118,22 @@ func (h *hookRunner) pendingOutputHooks() <-chan struct{} {
 	h.outputMu.Lock()
 	defer h.outputMu.Unlock()
 	return h.outputIdle
+}
+
+func (h *hookRunner) queuePowerEvent(eventType uint32) {
+	switch eventType {
+	case powerResumeAutoEvent, powerStatusChangeEvent:
+		if !slices.Contains(h.pendingPowerEvents, eventType) {
+			h.pendingPowerEvents = append(h.pendingPowerEvents, eventType)
+		}
+	}
+}
+
+func (h *hookRunner) deliverPowerEvents(process *runtime.Process) {
+	for _, eventType := range h.pendingPowerEvents {
+		h.handleRuntimeControl(svc.ChangeRequest{Cmd: svc.PowerEvent, EventType: eventType}, process)
+	}
+	h.pendingPowerEvents = nil
 }
 
 func (h *hookRunner) handleRuntimeControl(request svc.ChangeRequest, process *runtime.Process) {

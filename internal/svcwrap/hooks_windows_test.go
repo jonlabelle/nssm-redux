@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,92 @@ func TestRestartAcceptsStopWhileRedirectedHooksFinish(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("restart did not honor Stop while a hook was pending")
+	}
+}
+
+func TestRestartCoalescesRedirectedPowerHooksUntilLaunch(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd, err := exec.LookPath("cmd.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := config.Default("restart-power-test")
+	service.Executable = cmd
+	service.Arguments = "/d /c exit 0"
+	service.NoConsole = true
+	service.Directory = t.TempDir()
+	service.StdoutPath = "worker.log"
+	service.RedirectHook = true
+	service.Hooks[config.HookPowerChange] = "echo change-%NSSM_APPLICATION_PID%"
+	service.Hooks[config.HookPowerResume] = "echo resume-%NSSM_APPLICATION_PID%"
+	output, err := runtime.OpenOutput(ctx, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := &hookRunner{
+		cfg: service, state: &serviceState{}, serviceStart: time.Now(), output: output,
+		logger: &serviceLogger{fallback: log.New(io.Discard, "", 0)},
+	}
+	defer hooks.closeOutput()
+	handler := &serviceHandler{ctx: ctx}
+	requests := make(chan svc.ChangeRequest, 4)
+	changes := make(chan svc.Status, 1)
+	status := svc.Status{State: svc.Running}
+	change := svc.ChangeRequest{Cmd: svc.PowerEvent, EventType: powerStatusChangeEvent}
+	resume := svc.ChangeRequest{Cmd: svc.PowerEvent, EventType: powerResumeAutoEvent}
+
+	// Keep the old logs busy until the restart loop has seen the burst.
+	hooks.beginOutputHook()
+	requests <- change
+	requests <- resume
+	requests <- change
+	requests <- svc.ChangeRequest{Cmd: svc.Interrogate}
+	go func() {
+		defer hooks.finishOutputHook()
+		select {
+		case <-changes:
+		case <-ctx.Done():
+		}
+	}()
+	if stop, _ := handler.waitForRestartWindow(requests, changes, &status, 0, hooks, false, 0); stop != "" {
+		t.Fatalf("restart interrupted by %s", stop)
+	}
+	requests <- change
+	if stop, err := handler.prepareHookOutput(requests, changes, &status, hooks); stop != "" || err != nil {
+		t.Fatalf("reopening logs returned %q, %v", stop, err)
+	}
+	requests <- resume
+	if stop, _ := handler.waitForRestartWindow(requests, changes, &status, 0, hooks, false, 0); stop != "" {
+		t.Fatalf("restart interrupted by %s", stop)
+	}
+	if hooks.state.lastControl != "" {
+		t.Fatalf("handled %s before relaunch", hooks.state.lastControl)
+	}
+
+	process, err := runtime.Start(service, nil, hooks.output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks.deliverPowerEvents(process)
+	select {
+	case result := <-process.Wait():
+		if result.Err != nil || result.ExitCode != 0 {
+			t.Fatalf("managed child returned %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for the managed child")
+	}
+	hooks.closeOutput()
+	data, err := os.ReadFile(filepath.Join(service.Directory, service.StdoutPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := strconv.Itoa(process.PID())
+	if strings.Count(string(data), "change-"+pid) != 1 || strings.Count(string(data), "resume-"+pid) != 1 {
+		t.Fatalf("power hook log = %q, want one change and one resume for PID %s", data, pid)
 	}
 }
 

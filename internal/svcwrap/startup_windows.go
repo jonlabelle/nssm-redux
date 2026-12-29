@@ -74,8 +74,13 @@ func (h *serviceHandler) prepareHookOutput(requests <-chan svc.ChangeRequest, ch
 					rotationQueued = true
 				}
 			case svc.PowerEvent:
-				if stop == "" {
+				if stop != "" {
+					continue
+				}
+				if status.State == svc.StartPending {
 					queued = append(queued, request)
+				} else {
+					hooks.queuePowerEvent(request.EventType)
 				}
 			}
 		case result := <-ready:

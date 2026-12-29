@@ -91,7 +91,7 @@ Use `nssmr set MyService AppRedirectHook 1` to send hook stdout to `AppStdout` a
 
 Hooks run through `cmd.exe /d /s /c` with a 30-second timeout and inherit the merged service environment. The wrapper waits for `Start/Pre`, `Stop/Pre`, and `Rotate/Pre` before continuing. Post and power hooks run asynchronously.
 
-With `AppRedirectHook` enabled, the wrapper opens the logs before `Start/Pre` and lets outstanding redirected hooks finish before closing the logs on service exit or reopening them for a child restart.
+With `AppRedirectHook` enabled, the wrapper opens the logs before `Start/Pre` and lets outstanding redirected hooks finish before closing the logs on service exit or reopening them for a child restart. Once the restart delay ends, the wrapper coalesces new power events and runs each affected power hook once after the new child starts.
 
 Timestamps and online rotation use pipes. After a command exits, the wrapper drains buffered output with a two-second idle timeout and a five-second total drain budget. An output warning leaves a hook's exit code intact. Plain append-only logs use file handles, which a detached child can keep writing to after the service stops.
 

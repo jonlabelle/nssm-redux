@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.0](https://github.com/jonlabelle/nssm-redux/compare/v1.2.1...v1.3.0) (2026-12-29)
+
+### Features
+
+* **service:** add hook output redirection and dependency groups ([#11](https://github.com/jonlabelle/nssm-redux/issues/11)) ([84b53e8](https://github.com/jonlabelle/nssm-redux/commit/84b53e882aa27e66088f4fc08c0c012c95518796))
+
 ## [1.2.1](https://github.com/jonlabelle/nssm-redux/compare/v1.2.0...v1.2.1) (2026-12-29)
 
 ### Bug Fixes

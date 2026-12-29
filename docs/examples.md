@@ -10,6 +10,22 @@
 
 Run these commands in PowerShell as Administrator with `nssmr.exe` installed in a permanent directory on your `PATH`. If the executable is in your current directory, use `.\nssmr` in place of `nssmr`. Substitute your service names and paths in the deployment examples. To try logging and rotation with a program that comes with Windows, see [Test rotation with Windows ping](#test-rotation-with-windows-ping).
 
+## Table of contents
+
+- [Run a Python queue worker](#run-a-python-queue-worker)
+  - [Set environment variables for the worker](#set-environment-variables-for-the-worker)
+- [Capture standard output and error](#capture-standard-output-and-error)
+  - [Combine both streams in one file](#combine-both-streams-in-one-file)
+- [Rotate service logs](#rotate-service-logs)
+  - [Rotate at child startup](#rotate-at-child-startup)
+  - [Roll over by size while the service runs](#roll-over-by-size-while-the-service-runs)
+  - [Rotate on demand](#rotate-on-demand)
+- [Test rotation with Windows ping](#test-rotation-with-windows-ping)
+- [Start a worker after a local database service](#start-a-worker-after-a-local-database-service)
+- [Retry transient failures](#retry-transient-failures)
+- [Check required files before launch](#check-required-files-before-launch)
+- [Inspect and export a service](#inspect-and-export-a-service)
+
 ## Run a Python queue worker
 
 This example assumes you have deployed a long-running `worker.py` and its virtual environment under `C:\Apps\Order Processing`. Set `AppDirectory` so the worker can resolve relative paths to its files. Python's `-u` option makes console output available for logging as the worker writes it. Use PowerShell 7.3 or later with default native argument passing to preserve the quotes around the script path. See [arguments and quoting](command-reference.md#arguments-and-quoting).
@@ -100,6 +116,9 @@ nssmr rotate OrdersWorker
 
 Run `ping.exe` against the local computer as a temporary service and capture its output. The demo uses manual service startup and enables online log rotation.
 
+<details>
+<summary>Run and remove the demo service</summary>
+
 ```powershell
 $demoLogDir = "$env:ProgramData\NssmrLogDemo\Logs"
 nssmr install NssmrLogDemo "$env:SystemRoot\System32\ping.exe" /t 127.0.0.1
@@ -129,6 +148,8 @@ nssmr stop NssmrLogDemo
 nssmr remove NssmrLogDemo
 ```
 
+</details>
+
 ## Start a worker after a local database service
 
 If the worker and its database run on the same Windows host, register the database as a service dependency. This example assumes SQL Server is registered as `MSSQLSERVER` and sets the worker to start automatically with a delay at boot. `DependOnService` takes Windows service names and replaces the saved dependency list.
@@ -153,7 +174,12 @@ nssmr restart OrdersWorker
 
 ## Check required files before launch
 
-If the worker needs `config\worker.yml`, save this as `check-config.cmd` in `AppDirectory`. A `Start/Pre` hook runs each time the wrapper is about to launch the worker. Exit code `99` aborts the launch.
+A `Start/Pre` hook runs each time the wrapper is about to launch the worker. Exit code `99` aborts the launch.
+
+<details>
+<summary>Create and register the configuration check</summary>
+
+If the worker needs `config\worker.yml`, save this as `check-config.cmd` in `AppDirectory`.
 
 ```text
 @echo off
@@ -167,6 +193,8 @@ Register the hook and restart the service to load it.
 nssmr set OrdersWorker AppEvents Start/Pre '.\check-config.cmd'
 nssmr restart OrdersWorker
 ```
+
+</details>
 
 ## Inspect and export a service
 

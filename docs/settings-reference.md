@@ -116,6 +116,8 @@ Hooks run through `cmd.exe /d /s /c` with a 30-second timeout and inherit the me
 
 ## Logging and I/O
 
+For complete configurations, see the [log path and rotation examples](examples.md#capture-standard-output-and-error).
+
 | Setting              | Value format              | What it controls                                                                            | Reset/default                                 | Example                                               |
 | -------------------- | ------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------- |
 | `AppStdin`           | File path                 | File opened for standard input. Relative paths resolve from `AppDirectory`.                 | Reset unsets stdin redirection.               | `nssmr set MyService AppStdin "data\input.txt"`       |

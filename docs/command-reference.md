@@ -1,4 +1,6 @@
 <p align="center">
+  <a href="examples.md">← Examples</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
   <a href="README.md">Docs</a>
   &nbsp;&nbsp;&nbsp;&nbsp;
   <a href="settings-reference.md">Settings Reference →</a>
@@ -8,7 +10,7 @@
 
 # Command Reference
 
-The examples assume `nssmr` is on your `PATH`. To run it from the current directory in PowerShell, use `.\nssmr.exe`. The `<service>` argument is the Windows service name registered with the Windows Service Control Manager (SCM).
+The examples assume `nssmr` is on your `PATH`. To run it from the current directory in PowerShell, use `.\nssmr`. The `<service>` argument is the Windows service name registered with the Windows Service Control Manager (SCM).
 
 ## Create and control services
 
@@ -83,6 +85,8 @@ Use `nssmr get MyService AppParameters` to check the stored string.
 ---
 
 <p align="center">
+  <a href="examples.md">← Examples</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
   <a href="README.md">Docs</a>
   &nbsp;&nbsp;&nbsp;&nbsp;
   <a href="settings-reference.md">Settings Reference →</a>

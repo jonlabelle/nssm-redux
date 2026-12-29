@@ -26,9 +26,9 @@ Try `nssmr` with Windows' built-in `ping.exe`. The demo service pings your own c
 2. Install and start the demo service, then check its status.
 
    ```powershell
-   .\nssmr.exe install NssmrDemo "$env:SystemRoot\System32\ping.exe" /t 127.0.0.1
-   .\nssmr.exe start NssmrDemo
-   .\nssmr.exe status NssmrDemo
+   .\nssmr install NssmrDemo "$env:SystemRoot\System32\ping.exe" /t 127.0.0.1
+   .\nssmr start NssmrDemo
+   .\nssmr status NssmrDemo
    ```
 
    By default, `install` configures the service to start at boot under `LocalSystem`. `status` prints `SERVICE_RUNNING` once the service starts.
@@ -36,20 +36,24 @@ Try `nssmr` with Windows' built-in `ping.exe`. The demo service pings your own c
 3. Stop and remove the demo service when you're done.
 
    ```powershell
-   .\nssmr.exe stop NssmrDemo
-   .\nssmr.exe remove NssmrDemo
+   .\nssmr stop NssmrDemo
+   .\nssmr remove NssmrDemo
    ```
 
 For your own service, provide a service name and the full path to your executable, followed by any arguments your program needs.
 
 ```text
-.\nssmr.exe install <service-name> "<executable-path>" [arguments...]
+.\nssmr install <service-name> "<executable-path>" [arguments...]
 ```
 
 For arguments that contain spaces, follow the [argument quoting examples](https://github.com/jonlabelle/nssm-redux/blob/main/docs/command-reference.md#arguments-and-quoting).
 
 ## Documentation
 
-- [Command and settings references, compatibility, and source builds](https://github.com/jonlabelle/nssm-redux/blob/main/docs/README.md)
-- [Changelog](CHANGELOG.md)
-- [MIT License](LICENSE)
+- [Docs](https://github.com/jonlabelle/nssm-redux/blob/main/docs/README.md) — Detailed docs for configuring and managing services.
+- [Examples](https://github.com/jonlabelle/nssm-redux/blob/main/docs/examples.md) — Examples for deploying services, capturing logs, and configuring rotation.
+- [Changelog](CHANGELOG.md) — List of changes and updates for each release.
+
+## License
+
+[MIT License](LICENSE)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jonlabelle/nssm-redux/internal/config"
+	"golang.org/x/sys/windows"
 )
 
 func TestOutputDrainAfterEOF(t *testing.T) {
@@ -94,6 +96,75 @@ func TestOutputDrainFlushesBufferedWritesBeforeTimingOut(t *testing.T) {
 	log, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(log, data) {
 		t.Fatalf("log has %d of %d bytes after drain, read error = %v", len(log), len(data), err)
+	}
+}
+
+func TestOutputDrainAndCloseBoundBlockedLogWrite(t *testing.T) {
+	t.Parallel()
+
+	// A synchronous destination with a small buffer stalls inside WriteFile,
+	// not just while waiting to acquire the sink.
+	var read, write windows.Handle
+	if err := windows.CreatePipe(&read, &write, nil, 4096); err != nil {
+		t.Fatal(err)
+	}
+	reader := os.NewFile(uintptr(read), "slow-log-reader")
+	defer func() { _ = reader.Close() }()
+	path := filepath.Join(t.TempDir(), "slow.log")
+	sink := newLogSink(path, config.LogRotationSettings{}, nil)
+	sink.prepareOnce.Do(func() { sink.file = os.NewFile(uintptr(write), "slow-log-writer") })
+	output := &Output{sinks: []*logSink{sink}, stopRotation: make(chan struct{})}
+	defer func() { _ = output.Close() }()
+	capture := &OutputCapture{}
+	writer, err := capture.addPipe(t.Context(), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 32 * 1024
+	if _, err := writer.Write(bytes.Repeat([]byte{'x'}, size)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		err := capture.Drain()
+		done <- errors.Join(err, output.Close())
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errOutputDrainBudget) {
+			t.Fatalf("cleanup returned %v, want the drain budget error", err)
+		}
+	case <-time.After(outputDrainBudget + 2*time.Second):
+		t.Fatal("cleanup waited on the blocked destination after the drain deadline")
+	}
+
+	next := newLogSink(path, config.LogRotationSettings{}, nil)
+	defer func() { _ = next.close() }()
+	if err := next.prepare(t.Context(), true); err == nil {
+		t.Fatal("reopened a destination still owned by a timed-out writer")
+	}
+	// Releasing the write must let the worker close its handle and produce EOF.
+	go func() {
+		n, err := io.Copy(io.Discard, reader)
+		if err == nil && n != size-1 {
+			err = fmt.Errorf("read %d remaining bytes, want %d", n, size-1)
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the recovered destination was not closed")
 	}
 }
 

@@ -5,6 +5,7 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -37,6 +38,9 @@ type logSink struct {
 	size         uint64
 	prepareOnce  sync.Once
 	prepareErr   error
+	closing      chan struct{}
+	closeOnce    sync.Once
+	closeErr     error
 
 	delayMu          sync.Mutex
 	delayBypassCount int
@@ -45,6 +49,10 @@ type logSink struct {
 	errMu sync.Mutex
 	err   error
 }
+
+// A retired sink may still own a Windows file operation. Do not let a restart
+// race a late rename or accumulate blocked workers for the same destination.
+var retiringLogs sync.Map
 
 // OpenOutput prepares log files before the first hook runs.
 func OpenOutput(ctx context.Context, service config.Service) (*Output, error) {
@@ -189,7 +197,7 @@ func (o *Output) Close() error {
 	o.SkipRotationDelay()
 	var err error
 	for _, sink := range o.sinks {
-		err = joinRuntimeError(err, sink.close())
+		err = errors.Join(err, sink.close())
 	}
 	return err
 }
@@ -205,16 +213,10 @@ func (o *Output) Rotate(ctx context.Context) error {
 	var err error
 	for _, sink := range o.sinks {
 		if prepareErr := sink.prepare(ctx, true); prepareErr != nil {
-			err = joinRuntimeError(err, prepareErr)
+			err = errors.Join(err, prepareErr)
 			continue
 		}
-		select {
-		case sink.access <- struct{}{}:
-		case <-ctx.Done():
-			return joinRuntimeError(err, ctx.Err())
-		}
-		err = joinRuntimeError(err, sink.rotate(ctx))
-		<-sink.access
+		err = errors.Join(err, sink.control(ctx, sink.rotate))
 	}
 	return err
 }
@@ -225,36 +227,81 @@ func newLogSink(path string, rotation config.LogRotationSettings, stopRotation <
 		rotation:      rotation,
 		stopRotation:  stopRotation,
 		access:        make(chan struct{}, 1),
+		closing:       make(chan struct{}),
 		lineStart:     true,
 		delayBypassed: make(chan struct{}),
 	}
 }
 
+// Isolate synchronous opens and manual rotations from the service loop. The
+// worker keeps exclusive access even if the caller times out first.
+func (s *logSink) control(ctx context.Context, operation func(context.Context, *time.Timer) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.NewTimer(outputDrainBudget)
+	defer timer.Stop()
+	done := make(chan error, 1)
+	go func() {
+		if err := s.acquire(ctx); err != nil {
+			done <- err
+			return
+		}
+		err := operation(ctx, timer)
+		<-s.access
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("log %s: %w", s.path, context.DeadlineExceeded)
+	}
+}
+
+func (s *logSink) acquire(ctx context.Context) error {
+	select {
+	case s.access <- struct{}{}:
+	case <-s.closing:
+		return os.ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// Closing can race acquisition. Never reopen a retired sink.
+	select {
+	case <-s.closing:
+		<-s.access
+		return os.ErrClosed
+	default:
+	}
+	if err := ctx.Err(); err != nil {
+		<-s.access
+		return err
+	}
+	return nil
+}
+
 func (s *logSink) prepare(ctx context.Context, rotateOnOpen bool) error {
 	s.prepareOnce.Do(func() {
-		if err := ctx.Err(); err != nil {
-			s.prepareErr = err
-			return
-		}
-		if rotateOnOpen {
-			if err := s.rotateExisting(ctx); err != nil {
-				s.prepareErr = fmt.Errorf("rotate existing log %s: %w", s.path, err)
-				return
+		s.prepareErr = s.control(ctx, func(ctx context.Context, timer *time.Timer) error {
+			if _, busy := retiringLogs.Load(strings.ToUpper(s.path)); busy {
+				return fmt.Errorf("previous log operation still pending for %s", s.path)
 			}
-		}
-		if err := ctx.Err(); err != nil {
-			s.prepareErr = err
-			return
-		}
-		s.access <- struct{}{}
-		defer func() { <-s.access }()
-		file, size, err := openLogFile(s.path)
-		if err != nil {
-			s.prepareErr = fmt.Errorf("open log %s: %w", s.path, err)
-			return
-		}
-		s.file = file
-		s.size = size
+			if rotateOnOpen {
+				if err := s.rotateExisting(ctx, timer); err != nil {
+					return fmt.Errorf("rotate existing log %s: %w", s.path, err)
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			file, size, err := openLogFile(s.path)
+			if err != nil {
+				return fmt.Errorf("open log %s: %w", s.path, err)
+			}
+			s.file = file
+			s.size = size
+			return nil
+		})
 	})
 	return s.prepareErr
 }
@@ -270,19 +317,14 @@ func (s *logSink) writeOutput(ctx context.Context, data []byte, hook bool) error
 		s.beginDelayBypass()
 		defer s.endDelayBypass()
 	}
-	select {
-	case s.access <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	defer func() { <-s.access }()
-	if err := ctx.Err(); err != nil {
+	if err := s.acquire(ctx); err != nil {
 		return err
 	}
+	defer func() { <-s.access }()
 
-	err := s.write(data)
+	err := s.write(ctx, data)
 	if s.file != nil && s.canRotateOnline() && s.rotation.SizeBytes > 0 && s.size >= s.rotation.SizeBytes {
-		err = joinRuntimeError(err, s.rotate(ctx))
+		err = joinRuntimeError(err, s.rotate(ctx, nil))
 	}
 	s.recordError(err)
 	// Keep reading after a log error so the writing process can continue.
@@ -290,7 +332,7 @@ func (s *logSink) writeOutput(ctx context.Context, data []byte, hook bool) error
 }
 
 // write records data while holding the sink lock.
-func (s *logSink) write(data []byte) error {
+func (s *logSink) write(ctx context.Context, data []byte) error {
 	if s.file == nil {
 		return fmt.Errorf("log file is not open")
 	}
@@ -301,6 +343,9 @@ func (s *logSink) write(data []byte) error {
 	}
 
 	for len(data) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if s.lineStart {
 			prefix := []byte(time.Now().Format("2006-01-02 15:04:05.000: "))
 			n, err := s.file.Write(prefix)
@@ -332,7 +377,7 @@ func (s *logSink) write(data []byte) error {
 }
 
 // rotate replaces the active log file while holding the sink lock.
-func (s *logSink) rotate(ctx context.Context) error {
+func (s *logSink) rotate(ctx context.Context, timer *time.Timer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -344,24 +389,28 @@ func (s *logSink) rotate(ctx context.Context) error {
 	}
 	s.file = nil
 
+	var rotateErr error
 	if err := archiveLog(ctx, s.path, time.Now().UTC()); err != nil && !os.IsNotExist(err) {
-		file, size, openErr := openLogFile(s.path)
-		if openErr == nil {
-			s.file = file
-			s.size = size
-		}
-		return fmt.Errorf("rotate %s: %w", s.path, err)
+		rotateErr = fmt.Errorf("rotate %s: %w", s.path, err)
+	} else {
+		s.waitForRotation(ctx, timer)
 	}
-	s.waitForRotation(ctx)
+	select {
+	case <-s.closing:
+		return errors.Join(rotateErr, os.ErrClosed)
+	default:
+	}
 
 	file, size, err := openLogFile(s.path)
 	if err != nil {
-		return err
+		return errors.Join(rotateErr, err)
 	}
 	s.file = file
 	s.size = size
-	s.lineStart = true
-	return nil
+	if rotateErr == nil {
+		s.lineStart = true
+	}
+	return rotateErr
 }
 
 func (s *logSink) recordError(err error) {
@@ -384,17 +433,47 @@ func (s *logSink) takeError() error {
 }
 
 func (s *logSink) close() error {
-	s.access <- struct{}{}
-	defer func() { <-s.access }()
-	err := s.takeError()
-	if s.file != nil {
-		err = joinRuntimeError(err, s.file.Close())
-		s.file = nil
-	}
-	return err
+	s.closeOnce.Do(func() {
+		close(s.closing)
+		key := strings.ToUpper(s.path)
+		retiringLogs.LoadOrStore(key, s)
+		busy := false
+		select {
+		case s.access <- struct{}{}:
+		default:
+			busy = true
+		}
+		done := make(chan error, 1)
+		go func() {
+			if busy {
+				s.access <- struct{}{}
+			}
+			var err error
+			if s.file != nil {
+				err = s.file.Close()
+				s.file = nil
+			}
+			<-s.access
+			retiringLogs.CompareAndDelete(key, s)
+			done <- err
+		}()
+		s.closeErr = s.takeError()
+		// A timed-out drain must not start another wait for the same operation.
+		if busy {
+			s.closeErr = errors.Join(s.closeErr, fmt.Errorf("log %s: close deferred until pending I/O finishes", s.path))
+			return
+		}
+		select {
+		case err := <-done:
+			s.closeErr = errors.Join(s.closeErr, err)
+		case <-time.After(outputDrainBudget):
+			s.closeErr = errors.Join(s.closeErr, fmt.Errorf("close log %s: %w", s.path, context.DeadlineExceeded))
+		}
+	})
+	return s.closeErr
 }
 
-func (s *logSink) rotateExisting(ctx context.Context) error {
+func (s *logSink) rotateExisting(ctx context.Context, timer *time.Timer) error {
 	path := s.path
 	rotation := s.rotation
 	if !rotation.Enabled {
@@ -416,7 +495,7 @@ func (s *logSink) rotateExisting(ctx context.Context) error {
 	if err := archiveLog(ctx, path, info.ModTime().UTC()); err != nil {
 		return err
 	}
-	s.waitForRotation(ctx)
+	s.waitForRotation(ctx, timer)
 	return ctx.Err()
 }
 
@@ -438,9 +517,13 @@ func (s *logSink) endDelayBypass() {
 	}
 }
 
-func (s *logSink) waitForRotation(ctx context.Context) {
+func (s *logSink) waitForRotation(ctx context.Context, budget *time.Timer) {
 	if s.rotation.RotateDelay <= 0 {
 		return
+	}
+	// A configured delay is not a stalled filesystem call.
+	if budget != nil && budget.Stop() {
+		defer budget.Reset(outputDrainBudget)
 	}
 	s.delayMu.Lock()
 	delayBypassed := s.delayBypassed

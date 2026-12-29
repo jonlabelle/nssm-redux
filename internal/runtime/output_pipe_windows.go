@@ -107,7 +107,7 @@ func (c *OutputCapture) drain() error {
 	if len(c.pipes) == 0 {
 		return nil
 	}
-	timer := time.AfterFunc(outputDrainBudget, func() { c.abort(errOutputDrainBudget) })
+	timer := time.NewTimer(outputDrainBudget)
 	defer timer.Stop()
 
 	var err error
@@ -126,8 +126,15 @@ func (c *OutputCapture) drain() error {
 		}
 	}
 	for _, pipe := range c.pipes {
-		<-pipe.done
-		err = joinRuntimeError(err, pipe.err)
+		select {
+		case <-pipe.done:
+			err = joinRuntimeError(err, pipe.err)
+		case <-timer.C:
+			// Canceling the reader cannot interrupt a synchronous filesystem call.
+			// The worker retains its buffer and sink until that call returns.
+			c.abort(errOutputDrainBudget)
+			return errors.Join(err, errOutputDrainBudget)
+		}
 	}
 	return err
 }
@@ -167,7 +174,8 @@ func (p *outputPipe) copyOutput(ctx context.Context, hook bool) {
 	defer stop()
 
 	sink := p.sink
-	sink.recordError(sink.prepare(ctx, true))
+	prepareErr := sink.prepare(ctx, true)
+	sink.recordError(prepareErr)
 	buffer := make([]byte, 32*1024)
 	for {
 		if cause := context.Cause(ctx); cause != nil {
@@ -180,7 +188,9 @@ func (p *outputPipe) copyOutput(ctx context.Context, hook bool) {
 			return
 		}
 		n, err := p.reader.Read(buffer)
-		if n > 0 {
+		// If opening the log failed, keep draining the pipe without waiting
+		// behind a filesystem operation that may still own the sink.
+		if n > 0 && prepareErr == nil {
 			if writeErr := sink.writeOutput(ctx, buffer[:n], hook); writeErr != nil {
 				p.err = context.Cause(ctx)
 				if p.err == nil {

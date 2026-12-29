@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -184,11 +185,11 @@ func (p *Process) wait() {
 		_ = p.terminateJob(uint32(exitCode))
 	}
 	p.closeJob()
-	err = joinRuntimeError(err, p.capture.Drain())
+	err = errors.Join(err, p.capture.Drain())
 	if p.ownsOutput {
-		err = joinRuntimeError(err, p.output.Close())
+		err = errors.Join(err, p.output.Close())
 	} else {
-		err = joinRuntimeError(err, p.output.takeErrors())
+		err = errors.Join(err, p.output.takeErrors())
 	}
 
 	p.done <- Result{

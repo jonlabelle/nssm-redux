@@ -43,6 +43,7 @@ func SetObjectName(name, username, password string) error {
 
 	cfg.ServiceStartName = account
 	cfg.Password = secret
+	cfg.Dependencies = nil
 	if err := serviceHandle.UpdateConfig(cfg); err != nil {
 		return fmt.Errorf("update service account: %w", err)
 	}

@@ -49,6 +49,10 @@ func Save(_ config.Service) error {
 	return ErrUnsupported
 }
 
+func SetDependencies(_ string, _ config.Setting, _ []string, _ bool) error {
+	return ErrUnsupported
+}
+
 func Remove(_ string) error {
 	return ErrUnsupported
 }

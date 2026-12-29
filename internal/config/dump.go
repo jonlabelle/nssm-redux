@@ -81,6 +81,9 @@ func DumpCommands(program string, service Service, targetName string) ([]string,
 			add(program, "set", targetName, string(SettingAppEvents), string(hook), command)
 		}
 	}
+	if service.RedirectHook {
+		add(program, "set", targetName, string(SettingAppRedirectHook), "1")
+	}
 	if service.Logging.Enabled != defaults.Logging.Enabled {
 		add(program, "set", targetName, string(SettingAppRotateFiles), boolString(service.Logging.Enabled))
 	}
@@ -126,10 +129,10 @@ func DumpCommands(program string, service Service, targetName string) ([]string,
 	if service.Startup != defaults.Startup {
 		add(program, "set", targetName, string(SettingStart), string(service.Startup))
 	}
-	if len(service.Dependencies) > 0 {
-		args := []string{program, "set", targetName, string(SettingDependOnService)}
-		args = append(args, service.Dependencies...)
-		add(args...)
+	for _, setting := range []Setting{SettingDependOnService, SettingDependOnGroup} {
+		if names := readDependencies(service.Dependencies, setting); len(names) != 0 {
+			add(append([]string{program, "set", targetName, string(setting)}, names...)...)
+		}
 	}
 
 	return commands, nil

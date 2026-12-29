@@ -1,6 +1,67 @@
 package config
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
+
+func TestDependencySettings(t *testing.T) {
+	t.Parallel()
+
+	service := Default("svc")
+	service.Dependencies = []string{"Tcpip", "+Network Provider"}
+	steps := []struct {
+		setting  Setting
+		values   []string
+		reset    bool
+		services []string
+		groups   []string
+	}{
+		{SettingDependOnService, []string{"Dnscache"}, false, []string{"Dnscache"}, []string{"Network Provider"}},
+		{SettingDependOnGroup, []string{"Example Group"}, false, []string{"Dnscache"}, []string{"Example Group"}},
+		{SettingDependOnService, nil, true, nil, []string{"Example Group"}},
+		{SettingDependOnGroup, nil, true, nil, nil},
+		{SettingDependOnGroup, []string{"Example Group"}, false, nil, []string{"Example Group"}},
+		{SettingDependOnService, []string{"Tcpip", "+Network Provider"}, false, []string{"Tcpip"}, []string{"Network Provider"}},
+		{SettingDependOnGroup, nil, true, []string{"Tcpip"}, nil},
+	}
+
+	for _, step := range steps {
+		if err := Apply(&service, step.setting, "", step.values, step.reset); err != nil {
+			t.Fatalf("Apply(%s, %v, reset=%t): %v", step.setting, step.values, step.reset, err)
+		}
+		services, err := Read(service, SettingDependOnService, "")
+		if err != nil || !slices.Equal(services, step.services) {
+			t.Fatalf("Read(DependOnService) = %v, %v, want %v", services, err, step.services)
+		}
+		groups, err := Read(service, SettingDependOnGroup, "")
+		if err != nil || !slices.Equal(groups, step.groups) {
+			t.Fatalf("Read(DependOnGroup) = %v, %v, want %v", groups, err, step.groups)
+		}
+	}
+}
+
+func TestRedirectHookSetting(t *testing.T) {
+	t.Parallel()
+
+	service := Default("svc")
+	for _, setting := range []struct {
+		values []string
+		reset  bool
+		want   string
+	}{
+		{[]string{"true"}, false, "1"},
+		{nil, true, "0"},
+	} {
+		if err := Apply(&service, SettingAppRedirectHook, "", setting.values, setting.reset); err != nil {
+			t.Fatalf("Apply(AppRedirectHook): %v", err)
+		}
+		values, err := Read(service, SettingAppRedirectHook, "")
+		if err != nil || !slices.Equal(values, []string{setting.want}) {
+			t.Fatalf("Read(AppRedirectHook) = %v, %v, want [%s]", values, err, setting.want)
+		}
+	}
+}
 
 func TestApplyAndRead(t *testing.T) {
 	t.Parallel()

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -16,6 +17,8 @@ func TestDumpCommands(t *testing.T) {
 	service.Priority = PriorityHigh
 	service.Affinity = 0b10111
 	service.Hooks[HookStartPre] = `C:\hooks\pre.cmd`
+	service.RedirectHook = true
+	service.Dependencies = []string{"Tcpip", "+Network Provider"}
 	service.Logging.Enabled = true
 	service.Logging.AgeThreshold = 5 * time.Minute
 	service.Logging.TimestampLog = true
@@ -60,5 +63,14 @@ func TestDumpCommands(t *testing.T) {
 	}
 	if !foundRotate {
 		t.Fatalf("DumpCommands() missing AppRotateFiles command: %#v", commands)
+	}
+	for _, want := range []string{
+		`nssmr set svc AppRedirectHook 1`,
+		`nssmr set svc DependOnService Tcpip`,
+		`nssmr set svc DependOnGroup "Network Provider"`,
+	} {
+		if !slices.Contains(commands, want) {
+			t.Fatalf("DumpCommands() missing %q in %#v", want, commands)
+		}
 	}
 }

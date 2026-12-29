@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,7 @@ func (p *Process) Stop() (bool, error) {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return false, nil
 	}
+	p.output.SkipRotationDelay()
 
 	handle, err := windows.OpenProcess(
 		windows.SYNCHRONIZE|windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_TERMINATE,
@@ -119,6 +121,7 @@ func (p *Process) Stop() (bool, error) {
 	}
 
 	if !methods.Has(config.StopMethodTerminate) {
+		p.capture.abort(nil)
 		return true, warnErr
 	}
 
@@ -138,11 +141,11 @@ func (p *Process) Stop() (bool, error) {
 }
 
 // Rotate requests online log rotation when AppRotateOnline is enabled.
-func (p *Process) Rotate() error {
-	if p == nil || p.logs == nil {
+func (p *Process) Rotate(ctx context.Context) error {
+	if p == nil {
 		return fmt.Errorf("rotation is not configured")
 	}
-	return p.logs.Rotate()
+	return p.output.Rotate(ctx)
 }
 
 func (p *Process) waitForCompletion() error {

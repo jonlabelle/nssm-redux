@@ -22,9 +22,6 @@ jobs:
         include:
           - language: go
             build-mode: autobuild
-            os: ubuntu-latest
-          - language: go
-            build-mode: autobuild
             os: windows-latest
           - language: actions
             build-mode: none

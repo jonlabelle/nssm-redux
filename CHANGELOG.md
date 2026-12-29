@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0](https://github.com/jonlabelle/nssm-redux/compare/v1.1.3...v1.2.0) (2026-12-29)
+
+### Features
+
+* correct service documentation and command help ([a89a08e](https://github.com/jonlabelle/nssm-redux/commit/a89a08ebd17a6a52a992312f28ffb04470171d36))
+
 ## [1.1.3](https://github.com/jonlabelle/nssm-redux/compare/v1.1.2...v1.1.3) (2026-12-28)
 
 ### Dependencies

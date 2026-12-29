@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.1](https://github.com/jonlabelle/nssm-redux/compare/v1.2.0...v1.2.1) (2026-12-29)
+
+### Bug Fixes
+
+* **cli:** streamline command help notes ([a2b4ae3](https://github.com/jonlabelle/nssm-redux/commit/a2b4ae38190320615bec5b3b56a8a0d56c64e57b))
+
 ## [1.2.0](https://github.com/jonlabelle/nssm-redux/compare/v1.1.3...v1.2.0) (2026-12-29)
 
 ### Features

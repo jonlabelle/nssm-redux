@@ -1,4 +1,14 @@
+<p align="center">
+  <a href="README.md">Docs</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="settings-reference.md">Settings Reference →</a>
+</p>
+
+---
+
 # Command Reference
+
+The examples use `nssmr` on your `PATH`. To run it from the current directory in PowerShell, use `.\nssmr.exe`.
 
 ## Create And Control Services
 
@@ -9,7 +19,7 @@
 | `start`    | `nssmr start <service>`                                | Starts the service if it is not already running.                                                                   | `nssmr start MyService`                                       |
 | `stop`     | `nssmr stop <service>`                                 | Stops the service and waits for it to reach `SERVICE_STOPPED`.                                                     | `nssmr stop MyService`                                        |
 | `restart`  | `nssmr restart <service>`                              | Stops, then starts the service again.                                                                              | `nssmr restart MyService`                                     |
-| `pause`    | `nssmr pause <service>`                                | SCM parity command. Useful only during throttle backoff; it does not suspend the child process.                    | `nssmr pause MyService`                                       |
+| `pause`    | `nssmr pause <service>`                                | Acknowledges a pause request during restart-throttle backoff.                                                      | `nssmr pause MyService`                                       |
 | `continue` | `nssmr continue <service>`                             | Cancels the remaining throttle-backoff wait and retries immediately when the service is paused in restart backoff. | `nssmr continue MyService`                                    |
 | `rotate`   | `nssmr rotate <service>`                               | Requests online log rotation for a running service. Requires `AppRotateFiles=1` and `AppRotateOnline=1`.           | `nssmr rotate MyService`                                      |
 
@@ -18,10 +28,10 @@
 | Command      | Syntax                                    | What it does                                                                                       | Example                                    |
 | ------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `status`     | `nssmr status <service>`                  | Prints the symbolic SCM state name such as `SERVICE_RUNNING`.                                      | `nssmr status MyService`                   |
-| `statuscode` | `nssmr statuscode <service>`              | Prints the numeric Windows service state code, not the application exit code.                      | `nssmr statuscode MyService`               |
+| `statuscode` | `nssmr statuscode <service>`              | Prints the numeric Windows service state code.                                                     | `nssmr statuscode MyService`               |
 | `list`       | `nssmr list`                              | Lists services installed by `nssmr`.                                                               | `nssmr list`                               |
-| `processes`  | `nssmr processes <service> [service...]`  | Prints the current process tree for one or more managed services.                                  | `nssmr processes ApiService WorkerService` |
-| `dump`       | `nssmr dump <service> [new-service-name]` | Emits `install` plus follow-up `set` and `reset` commands that recreate the current configuration. | `nssmr dump MyService CloneService`        |
+| `processes`  | `nssmr processes <service> [service...]`  | Prints the process tree for each named service, with process IDs and executable paths.             | `nssmr processes ApiService WorkerService` |
+| `dump`       | `nssmr dump <service> [new-service-name]` | Emits commands to recreate the stored configuration, including the current `AppParameters` string. | `nssmr dump MyService CloneService`        |
 
 ## Read And Change Settings
 
@@ -33,17 +43,21 @@
 
 ## Utility And Internal Commands
 
-| Command   | Syntax                    | What it does                                                                                          | Example                   |
-| --------- | ------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------- |
-| `version` | `nssmr version`           | Prints the CLI version string.                                                                        | `nssmr version`           |
-| `service` | `nssmr service <service>` | Internal SCM entrypoint used by the installed service. It is not intended for normal interactive use. | `nssmr service MyService` |
+| Command   | Syntax                    | What it does                                                          | Example                   |
+| --------- | ------------------------- | --------------------------------------------------------------------- | ------------------------- |
+| `version` | `nssmr version`           | Prints the CLI version string.                                        | `nssmr version`           |
+| `service` | `nssmr service <service>` | Internal entry point that Windows calls to run the installed service. | `nssmr service MyService` |
 
 ## Parameter Notes
 
-| Topic                    | Details                                                                                                                    |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `install` arguments      | Everything after `<application>` becomes the initial `AppParameters` string.                                               |
-| Additional keys          | `AppExit` and `AppEvents` require `[additional]`. Examples: `Default`, `42`, `Start/Pre`.                                  |
-| Quoting                  | Quote Windows paths with spaces and any argument that your shell would otherwise split.                                    |
-| `status` vs `statuscode` | `status` returns a symbolic state name. `statuscode` returns the raw Windows service state number.                         |
-| `dump` output            | `dump` recreates the current stored configuration. It does not reconstruct the original shell quoting for `AppParameters`. |
+- `<service>` is the Windows service name. Use the same name you passed to `install`.
+- Quote paths with spaces and any argument that your shell would otherwise split.
+- For accepted values and selectors such as `Default` or `Start/Pre`, see the [settings reference](settings-reference.md).
+
+---
+
+<p align="center">
+  <a href="README.md">Docs</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="settings-reference.md">Settings Reference →</a>
+</p>

@@ -1,3 +1,11 @@
+<p align="center">
+  <a href="build.md">← Build and Release</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="README.md">Docs</a>
+</p>
+
+---
+
 # Architecture
 
 The Go port is split into a small number of focused internal packages:
@@ -16,9 +24,12 @@ The Go port is split into a small number of focused internal packages:
 4. `internal/svcwrap` runs `AppEvents` hooks around start, stop, exit, power, and rotate transitions.
 5. When the child exits, the supervisor applies `AppExit`, `AppRestartDelay`, and `AppThrottle` to decide whether and when to restart it.
 
-## Design choices in this first milestone
+The service model, argument quoting, and environment merging are portable so their tests can run on Linux and macOS.
 
-- The port keeps the familiar registry contract where it adds value for migration and operability.
-- The CLI is Windows-first but pure-Go core packages are kept portable so most tests can run on Linux and macOS CI.
-- Process-tree teardown uses a Job Object rather than the older window/thread walking logic. That is simpler, more reliable, and a good fit for a fresh Windows-only implementation.
-- The legacy GUI is intentionally out of scope for now; parity work is concentrated in the CLI, SCM, and runtime layers.
+---
+
+<p align="center">
+  <a href="build.md">← Build and Release</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="README.md">Docs</a>
+</p>

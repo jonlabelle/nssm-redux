@@ -1,6 +1,16 @@
+<p align="center">
+  <a href="compatibility.md">← Compatibility</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="README.md">Docs</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="build.md">Build and Release →</a>
+</p>
+
+---
+
 # GUI Feature Parity Checklist
 
-This page compares the functional settings exposed by classic NSSM's GUI with the current `nssmr` CLI and runtime. It does not track the old install/edit/remove dialogs themselves, which remain intentionally out of scope.
+This checklist maps settings from the classic NSSM GUI to their `nssmr` equivalents. For accepted values and examples, see the [settings reference](settings-reference.md).
 
 ## Managed-Service Features
 
@@ -28,6 +38,12 @@ This page compares the functional settings exposed by classic NSSM's GUI with th
 | Dependency groups (`DependOnGroup`)                         | Missing           | Classic NSSM supported both `DependOnService` and `DependOnGroup`. `nssmr` currently exposes only `DependOnService`.                                                   |
 | Editing non-managed or native services                      | Missing           | NSSM's GUI could inspect and edit some properties of services it did not create. `nssmr` only manages services that have an `nssmr` `Parameters` tree.                 |
 
-## Summary
+---
 
-For NSSM-managed services, `nssmr` already covers most of the old GUI's high-value configuration surface. The main functional gaps are interactive services, hook output redirection, truncate-on-open log handling, dependency groups, and native-service editing.
+<p align="center">
+  <a href="compatibility.md">← Compatibility</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="README.md">Docs</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="build.md">Build and Release →</a>
+</p>

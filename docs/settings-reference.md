@@ -1,6 +1,16 @@
+<p align="center">
+  <a href="command-reference.md">← Command Reference</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="README.md">Docs</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="compatibility.md">Compatibility →</a>
+</p>
+
+---
+
 # Settings Reference
 
-These settings are used with `nssmr get`, `nssmr set`, and `nssmr reset`.
+Use these settings with `nssmr get`, `nssmr set`, and `nssmr reset`. See the [command reference](command-reference.md#read-and-change-settings) for syntax.
 
 ## Value Conventions
 
@@ -21,8 +31,6 @@ These settings are used with `nssmr get`, `nssmr set`, and `nssmr reset`.
 | `AppDirectory`        | Directory path                  | Working directory for the child process. Relative log paths resolve from here.             | Reset falls back to the executable directory.                           | `nssmr set MyService AppDirectory "C:\apps"`                                     |
 | `AppEnvironment`      | One or more `KEY=VALUE` entries | Replaces the inherited environment when set                                                | Reset returns to the service process environment.                       | `nssmr set MyService AppEnvironment "ENV=prod" "PORT=8080"`                      |
 | `AppEnvironmentExtra` | One or more `KEY=VALUE` entries | Merges on top of the inherited environment or `AppEnvironment`. Keys are case-insensitive. | Reset removes the overlay.                                              | `nssmr set MyService AppEnvironmentExtra "PATH=C:\tools" "LOG_LEVEL=debug"`      |
-
-- `get` prints `AppEnvironment` and `AppEnvironmentExtra` one entry per line.
 
 ## Restart And Process Policy
 
@@ -58,9 +66,7 @@ These settings are used with `nssmr get`, `nssmr set`, and `nssmr reset`.
 
 ## Hooks
 
-| Setting     | Value format                              | What it controls                                                                                                                                | Reset/default                    | Example                                                               |
-| ----------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------- |
-| `AppEvents` | Additional hook key plus a command string | Runs `cmd.exe /d /s /c <command>` around supported lifecycle events. Hooks inherit the service environment and receive `NSSM_*` hook variables. | Reset removes the selected hook. | `nssmr set MyService AppEvents Start/Pre "C:\hooks\before-start.cmd"` |
+Use `nssmr set <service> AppEvents <hook> <command>` to configure a lifecycle hook. Use `nssmr reset <service> AppEvents <hook>` to remove it.
 
 ### Supported Hook Keys
 
@@ -77,8 +83,7 @@ These settings are used with `nssmr get`, `nssmr set`, and `nssmr reset`.
 
 ### Hook Runtime Notes
 
-- Hooks run with a 30 second timeout. `Start/Pre` exit code `99` aborts the start or restart attempt.
-- Hooks inherit the merged service environment and receive additional `NSSM_*` variables describing the current transition.
+Hooks run through `cmd.exe /d /s /c` with a 30-second timeout. They inherit the merged service environment and receive these variables.
 
 | Variable                     | Meaning                                                  |
 | ---------------------------- | -------------------------------------------------------- |
@@ -111,14 +116,13 @@ These settings are used with `nssmr get`, `nssmr set`, and `nssmr reset`.
 | `AppStderr`          | File path                 | Redirect target for standard error. If it matches `AppStdout`, both streams share one file.                                           | Reset unsets stderr redirection.              | `nssmr set MyService AppStderr "logs\worker.err.log"` |
 | `AppRotateFiles`     | Boolean                   | Enables startup log rotation. If no age or size threshold is set, any existing file is rotated on start.                              | Default is `0`.                               | `nssmr set MyService AppRotateFiles 1`                |
 | `AppRotateOnline`    | Boolean                   | Enables runtime rotation for `rotate` requests and size-triggered rollover while the service is running. Requires `AppRotateFiles=1`. | Default is `0`.                               | `nssmr set MyService AppRotateOnline 1`               |
-| `AppRotateSeconds`   | Seconds or duration       | Minimum file age before startup rotation occurs                                                                                       | Default is `0`, which disables the age check. | `nssmr set MyService AppRotateSeconds 3600`           |
+| `AppRotateSeconds`   | Seconds or duration       | Minimum age of an existing log file for rotation at service start                                                                     | Default is `0`, which disables the age check. | `nssmr set MyService AppRotateSeconds 3600`           |
 | `AppRotateBytes`     | Unsigned 32-bit low half  | Low 32 bits of the size threshold used for startup rotation and online rollover                                                       | Default is `0`.                               | `nssmr set MyService AppRotateBytes 1073741824`       |
 | `AppRotateBytesHigh` | Unsigned 32-bit high half | High 32 bits of the size threshold. Use it for thresholds above 4 GiB.                                                                | Default is `0`.                               | `nssmr set MyService AppRotateBytesHigh 1`            |
 | `AppRotateDelay`     | Milliseconds or duration  | Sleep after renaming a log before reopening it                                                                                        | Default is `0`.                               | `nssmr set MyService AppRotateDelay 500ms`            |
-| `AppTimestampLog`    | Boolean                   | Prefixes each log line with `YYYY-MM-DD HH:MM:SS.mmm:`                                                                               | Default is `0`.                               | `nssmr set MyService AppTimestampLog 1`               |
+| `AppTimestampLog`    | Boolean                   | Prefixes each log line with `YYYY-MM-DD HH:MM:SS.mmm:`                                                                                | Default is `0`.                               | `nssmr set MyService AppTimestampLog 1`               |
 
-- `AppRotateSeconds` is checked when an existing log file is opened at service start. Runtime rotation while the service is already running is size-based.
-- Total size threshold is `AppRotateBytesHigh << 32 | AppRotateBytes`.
+The total size threshold is `AppRotateBytesHigh << 32 | AppRotateBytes`.
 
 ## Service Metadata And Identity
 
@@ -131,3 +135,13 @@ These settings are used with `nssmr get`, `nssmr set`, and `nssmr reset`.
 | `ObjectName`      | Service account, plus a password for custom accounts                                           | SCM logon identity. Built-in accounts and `NT Service\<service>` need no password.                   | Reset returns to `LocalSystem`.    | `nssmr set MyService ObjectName "NT AUTHORITY\LocalService"` |
 
 - For a custom account, pass the password as the final argument: `nssmr set MyService ObjectName "ACME\svc-worker" "p@ssw0rd"`.
+
+---
+
+<p align="center">
+  <a href="command-reference.md">← Command Reference</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="README.md">Docs</a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="compatibility.md">Compatibility →</a>
+</p>

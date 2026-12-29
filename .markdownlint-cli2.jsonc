@@ -9,6 +9,9 @@
     "MD049": {
       "style": "consistent"
     },
+    "MD041": {
+      "allow_preamble": true
+    },
     "MD040": {
       "allowed_languages": [
         "bash",
@@ -61,7 +64,15 @@
       "style": "dash"
     },
     "MD033": {
-      "allowed_elements": ["details", "summary", "strong", "br", "img", "p", "a"]
+      "allowed_elements": [
+        "details",
+        "summary",
+        "strong",
+        "br",
+        "img",
+        "p",
+        "a"
+      ]
     }
   }
 }

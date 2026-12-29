@@ -33,17 +33,18 @@ type Result struct {
 
 // Process manages a single child process instance.
 type Process struct {
-	cmd     *exec.Cmd
-	done    chan Result
-	job     windows.Handle
-	jobMu   sync.Mutex
-	logs    *logManager
-	service config.Service
-	started time.Time
+	cmd        *exec.Cmd
+	done       chan Result
+	job        windows.Handle
+	jobMu      sync.Mutex
+	output     *Output
+	ownsOutput bool
+	service    config.Service
+	started    time.Time
 }
 
-// Start launches the configured child process.
-func Start(service config.Service, logger Logger) (*Process, error) {
+// Start launches the configured child process. The caller owns any supplied output.
+func Start(service config.Service, logger Logger, output *Output) (*Process, error) {
 	service.Normalize()
 	if err := service.Validate(); err != nil {
 		return nil, err
@@ -78,28 +79,51 @@ func Start(service config.Service, logger Logger) (*Process, error) {
 		CmdLine:       buildCommandLine(exe, service.Arguments),
 	}
 
-	files, logs, err := attachIO(cmd, service, dir)
+	stdinPath, err := resolveIOPath(dir, service.StdinPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve stdin path: %w", err)
 	}
-	defer closeFiles(files)
+	if stdinPath != "" {
+		file, err := os.Open(stdinPath)
+		if err != nil {
+			return nil, fmt.Errorf("open stdin path: %w", err)
+		}
+		defer func() { _ = file.Close() }()
+		cmd.Stdin = file
+	}
+
+	ownsOutput := output == nil
+	if ownsOutput {
+		output, err = openOutput(service, dir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	output.attachProcess(cmd)
 
 	process := &Process{
-		cmd:     cmd,
-		done:    make(chan Result, 1),
-		logs:    logs,
-		service: service.Clone(),
-		started: time.Now(),
+		cmd:        cmd,
+		done:       make(chan Result, 1),
+		output:     output,
+		ownsOutput: ownsOutput,
+		service:    service.Clone(),
+		started:    time.Now(),
 	}
 
-	if err := cmd.Start(); err != nil {
-		if logs != nil {
-			_ = logs.Wait()
+	err = cmd.Start()
+	releaseErr := output.releaseProcessHandles()
+	if err != nil {
+		startErr := joinRuntimeError(fmt.Errorf("start managed process: %w", err), releaseErr)
+		if ownsOutput {
+			startErr = joinRuntimeError(startErr, output.Close())
 		}
-		return nil, fmt.Errorf("start managed process: %w", err)
+		return nil, startErr
 	}
 	if logger != nil {
 		logger.Infof("started %s for service %s", exe, service.Name)
+		if releaseErr != nil {
+			logger.Warnf("release redirected handles: %v", releaseErr)
+		}
 	}
 
 	job, err := configureManagedProcess(uint32(cmd.Process.Pid), service)
@@ -149,8 +173,10 @@ func (p *Process) wait() {
 		_ = p.terminateJob(uint32(exitCode))
 	}
 	p.closeJob()
-	if p.logs != nil {
-		err = joinRuntimeError(err, p.logs.Wait())
+	if p.ownsOutput {
+		err = joinRuntimeError(err, p.output.Close())
+	} else {
+		p.output.drain()
 	}
 
 	p.done <- Result{
@@ -160,119 +186,18 @@ func (p *Process) wait() {
 	}
 }
 
-func attachIO(cmd *exec.Cmd, service config.Service, dir string) ([]*os.File, *logManager, error) {
-	files := make([]*os.File, 0, 3)
-	logs := newLogManager()
-
-	openPath := func(path string) (string, error) {
-		if path == "" {
-			return "", nil
-		}
-		expanded, err := expandWindowsString(path)
-		if err != nil {
-			return "", err
-		}
-		if filepath.IsAbs(expanded) {
-			return expanded, nil
-		}
-		return filepath.Join(dir, expanded), nil
+func resolveIOPath(dir, path string) (string, error) {
+	if path == "" {
+		return "", nil
 	}
-
-	stdinPath, err := openPath(service.StdinPath)
+	expanded, err := expandWindowsString(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve stdin path: %w", err)
+		return "", err
 	}
-	if stdinPath != "" {
-		file, err := os.Open(stdinPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open stdin path: %w", err)
-		}
-		cmd.Stdin = file
-		files = append(files, file)
+	if filepath.IsAbs(expanded) {
+		return filepath.Clean(expanded), nil
 	}
-
-	stdoutPath, err := openPath(service.StdoutPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolve stdout path: %w", err)
-	}
-	stderrPath, err := openPath(service.StderrPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolve stderr path: %w", err)
-	}
-
-	prepareOutput := func(path string) (*os.File, error) {
-		if path == "" {
-			return nil, nil
-		}
-		if sink := logs.Sink(path); sink != nil {
-			return sink.pipeWriter, nil
-		}
-
-		usePipeline := service.Logging.TimestampLog || (service.Logging.Enabled && service.Logging.Online)
-		if service.Logging.Enabled && !usePipeline {
-			if err := rotateExistingFile(path, service.Logging); err != nil {
-				return nil, err
-			}
-		}
-
-		if usePipeline {
-			reader, writer, err := os.Pipe()
-			if err != nil {
-				return nil, err
-			}
-			sink := newLogSink(service.Name, path, reader, service.Logging)
-			sink.pipeWriter = writer
-			logs.AddSink(path, sink)
-			files = append(files, writer)
-			return writer, nil
-		}
-
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, err
-		}
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, file)
-		return file, nil
-	}
-
-	var stdoutFile *os.File
-	if stdoutPath != "" {
-		file, err := prepareOutput(stdoutPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open stdout path: %w", err)
-		}
-		cmd.Stdout = file
-		stdoutFile = file
-	}
-
-	if stderrPath != "" {
-		if stdoutFile != nil && strings.EqualFold(stderrPath, stdoutPath) {
-			cmd.Stderr = stdoutFile
-		} else {
-			file, err := prepareOutput(stderrPath)
-			if err != nil {
-				return nil, nil, fmt.Errorf("open stderr path: %w", err)
-			}
-			cmd.Stderr = file
-		}
-	}
-
-	if len(logs.order) == 0 {
-		return files, nil, nil
-	}
-	logs.Start()
-	return files, logs, nil
-}
-
-func closeFiles(files []*os.File) {
-	for _, file := range files {
-		if file != nil {
-			_ = file.Close()
-		}
-	}
+	return filepath.Join(dir, expanded), nil
 }
 
 func buildCommandLine(executable, arguments string) string {

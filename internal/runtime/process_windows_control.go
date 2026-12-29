@@ -139,10 +139,10 @@ func (p *Process) Stop() (bool, error) {
 
 // Rotate requests online log rotation when AppRotateOnline is enabled.
 func (p *Process) Rotate() error {
-	if p == nil || p.logs == nil {
+	if p == nil {
 		return fmt.Errorf("rotation is not configured")
 	}
-	return p.logs.Rotate()
+	return p.output.Rotate()
 }
 
 func (p *Process) waitForCompletion() error {

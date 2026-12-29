@@ -26,11 +26,14 @@ type Result struct {
 // Process is a platform-specific managed process.
 type Process struct{}
 
+// Output is a platform-specific set of redirected logs.
+type Output struct{}
+
 // ErrUnsupported indicates the runtime can only run on Windows.
 var ErrUnsupported = errors.New("nssmr runtime is only available on windows")
 
 // Start returns an unsupported error on non-Windows platforms.
-func Start(_ config.Service, _ Logger) (*Process, error) {
+func Start(_ config.Service, _ Logger, _ *Output) (*Process, error) {
 	return nil, ErrUnsupported
 }
 

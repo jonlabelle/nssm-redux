@@ -18,10 +18,10 @@ Restart the Windows service with `nssmr restart <service>` to load changes to ap
 
 | Kind                 | Accepted input                                                           | Used by                                                                                                                   | Example                                              |
 | -------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| Boolean              | `1`, `0`, `true`, `false`, `yes`, `no`, `on`, `off`                      | `AppRotateFiles`, `AppRotateOnline`, `AppTimestampLog`, `AppNoConsole`, `AppKillProcessTree`                              | `nssmr set MyService AppRotateOnline 1`              |
+| Boolean              | `1`, `0`, `true`, `false`, `yes`, `no`, `on`, `off`                      | `AppRotateFiles`, `AppRotateOnline`, `AppTimestampLog`, `AppRedirectHook`, `AppNoConsole`, `AppKillProcessTree`           | `nssmr set MyService AppRotateOnline 1`              |
 | Millisecond duration | Integer milliseconds or Go duration strings like `1500ms`, `2s`, `1m30s` | `AppRestartDelay`, `AppThrottle`, `AppStopMethodConsole`, `AppStopMethodWindow`, `AppStopMethodThreads`, `AppRotateDelay` | `nssmr set MyService AppThrottle 2s`                 |
 | Rotation age         | Integer seconds or Go duration strings                                   | `AppRotateSeconds`                                                                                                        | `nssmr set MyService AppRotateSeconds 1h`            |
-| Multi-value list     | Each CLI argument becomes one stored entry                               | `AppEnvironment`, `AppEnvironmentExtra`, `DependOnService`                                                                | `nssmr set MyService DependOnService Tcpip Dnscache` |
+| Multi-value list     | Each CLI argument becomes one stored entry                               | `AppEnvironment`, `AppEnvironmentExtra`, `DependOnService`, `DependOnGroup`                                               | `nssmr set MyService DependOnService Tcpip Dnscache` |
 | Additional key       | Required selector between `<setting>` and the value                      | `AppExit`, `AppEvents`                                                                                                    | `nssmr set MyService AppExit Default Restart`        |
 
 ## Application and environment
@@ -72,6 +72,8 @@ With bit `8` set, a managed process that survives the graceful stop phases can k
 
 Use `nssmr set <service> AppEvents <hook> <command>` to configure a lifecycle hook. Use `nssmr reset <service> AppEvents <hook>` to remove it.
 
+Use `nssmr set MyService AppRedirectHook 1` to send hook stdout to `AppStdout` and hook stderr to `AppStderr`. Hook output shares the managed process's log files, timestamps, and rotation settings. The default is `0`.
+
 ### Supported hook keys
 
 | Hook key       | When it runs                                                                      | Example                                                                  |
@@ -88,6 +90,8 @@ Use `nssmr set <service> AppEvents <hook> <command>` to configure a lifecycle ho
 ### Hook runtime notes
 
 Hooks run through `cmd.exe /d /s /c` with a 30-second timeout and inherit the merged service environment. The wrapper waits for `Start/Pre`, `Stop/Pre`, and `Rotate/Pre` before continuing. Post and power hooks run asynchronously.
+
+With `AppRedirectHook` enabled, the wrapper opens the logs before `Start/Pre` and lets outstanding redirected hooks finish before closing the logs on service exit or reopening them for a child restart.
 
 | Variable                     | Meaning                                                                                                                    |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -137,7 +141,7 @@ At child startup, an existing log must meet every configured age and size thresh
 
 Redirect `AppStdout` or `AppStderr` and set both `AppRotateFiles` and `AppRotateOnline` to `1`. Restart the service to load these settings. Run `nssmr rotate <service>` for manual rotation, or set a size threshold for automatic rollover while the child runs.
 
-`rotate` returns once the Windows Service Control Manager (SCM) accepts the request. An idle stream can delay rotation while the wrapper waits for output. Check the `nssmr` event log entries for rotation errors.
+`rotate` returns once the Windows Service Control Manager (SCM) accepts the request. Check the `nssmr` event log entries for rotation errors.
 
 ## Service metadata and identity
 
@@ -146,8 +150,11 @@ Redirect `AppStdout` or `AppStderr` and set both `AppRotateFiles` and `AppRotate
 | `DisplayName`     | String                                                                                         | SCM display name shown in Services                                                                   | Reset returns to the service name. | `nssmr set MyService DisplayName "My Worker Service"`        |
 | `Description`     | String                                                                                         | SCM service description                                                                              | Reset clears the description.      | `nssmr set MyService Description "Background queue worker"`  |
 | `Start`           | `SERVICE_AUTO_START`, `SERVICE_DELAYED_AUTO_START`, `SERVICE_DEMAND_START`, `SERVICE_DISABLED` | Service startup type. Short aliases like `automatic`, `delayed`, `manual`, and `disabled` also work. | Default is `SERVICE_AUTO_START`.   | `nssmr set MyService Start SERVICE_DELAYED_AUTO_START`       |
-| `DependOnService` | One or more service names                                                                      | SCM dependencies that must start first                                                               | Reset clears the dependency list.  | `nssmr set MyService DependOnService Tcpip Dnscache`         |
+| `DependOnService` | One or more service names                                                                      | SCM service dependencies that must start first                                                       | Reset clears service dependencies. | `nssmr set MyService DependOnService Tcpip Dnscache`         |
+| `DependOnGroup`   | One or more load-order group names                                                             | SCM load-order groups that must have a running member                                                | Reset clears group dependencies.   | `nssmr set MyService DependOnGroup "Example Group"`          |
 | `ObjectName`      | Service account, plus a password for custom accounts                                           | SCM logon identity. Built-in accounts and `NT Service\<service>` need no password.                   | Reset returns to `LocalSystem`.    | `nssmr set MyService ObjectName "NT AUTHORITY\LocalService"` |
+
+`DependOnService` and `DependOnGroup` manage their lists independently. A `DependOnService` command that includes an explicit `+GroupName` entry replaces both lists for compatibility with existing commands. `get` prints group names without the `+` prefix.
 
 For a custom account, supply the password as the final argument, as in `nssmr set MyService ObjectName 'ACME\svc-worker' '<password>'`. Windows can record command-line arguments in plain text when process command-line auditing is enabled. [Microsoft's process command-line auditing documentation](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/command-line-process-auditing)
 

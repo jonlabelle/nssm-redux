@@ -29,6 +29,7 @@ const (
 	SettingAppStopMethodWindow  Setting = "AppStopMethodWindow"
 	SettingAppStopMethodThreads Setting = "AppStopMethodThreads"
 	SettingAppEvents            Setting = "AppEvents"
+	SettingAppRedirectHook      Setting = "AppRedirectHook"
 	SettingAppRotateFiles       Setting = "AppRotateFiles"
 	SettingAppRotateOnline      Setting = "AppRotateOnline"
 	SettingAppRotateSeconds     Setting = "AppRotateSeconds"
@@ -45,6 +46,7 @@ const (
 	SettingDescription          Setting = "Description"
 	SettingStart                Setting = "Start"
 	SettingDependOnService      Setting = "DependOnService"
+	SettingDependOnGroup        Setting = "DependOnGroup"
 )
 
 // SettingSpec describes the CLI shape for a setting.
@@ -70,6 +72,7 @@ var settingSpecs = []SettingSpec{
 	{Name: SettingAppStopMethodWindow},
 	{Name: SettingAppStopMethodThreads},
 	{Name: SettingAppEvents, AdditionalMandatory: true},
+	{Name: SettingAppRedirectHook},
 	{Name: SettingAppRotateFiles},
 	{Name: SettingAppRotateOnline},
 	{Name: SettingAppRotateSeconds},
@@ -86,6 +89,7 @@ var settingSpecs = []SettingSpec{
 	{Name: SettingDescription},
 	{Name: SettingStart},
 	{Name: SettingDependOnService, MultiValue: true},
+	{Name: SettingDependOnGroup, MultiValue: true},
 }
 
 // SupportedSettings returns the supported settings in CLI order.
@@ -274,6 +278,18 @@ func Apply(service *Service, setting Setting, additional string, values []string
 		service.Hooks[hook] = command
 		return nil
 
+	case SettingAppRedirectHook:
+		if reset {
+			service.RedirectHook = defaults.RedirectHook
+			return nil
+		}
+		redirect, err := parseBoolValue(singleValue(values))
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", setting, err)
+		}
+		service.RedirectHook = redirect
+		return nil
+
 	case SettingAppRotateFiles:
 		if reset {
 			service.Logging.Enabled = defaults.Logging.Enabled
@@ -416,13 +432,11 @@ func Apply(service *Service, setting Setting, additional string, values []string
 		service.Startup = startup
 		return nil
 
-	case SettingDependOnService:
+	case SettingDependOnService, SettingDependOnGroup:
 		if reset {
-			service.Dependencies = nil
-			return nil
+			values = nil
 		}
-		service.Dependencies = append([]string(nil), values...)
-		return nil
+		return applyDependencies(service, setting, values)
 	}
 
 	return fmt.Errorf("unsupported setting %q", setting)
@@ -465,6 +479,8 @@ func Read(service Service, setting Setting, additional string) ([]string, error)
 			return nil, err
 		}
 		return []string{service.Hooks[hook]}, nil
+	case SettingAppRedirectHook:
+		return []string{boolString(service.RedirectHook)}, nil
 	case SettingAppRotateFiles:
 		return []string{boolString(service.Logging.Enabled)}, nil
 	case SettingAppRotateOnline:
@@ -495,11 +511,55 @@ func Read(service Service, setting Setting, additional string) ([]string, error)
 		return []string{service.Description}, nil
 	case SettingStart:
 		return []string{string(service.Startup)}, nil
-	case SettingDependOnService:
-		return append([]string(nil), service.Dependencies...), nil
+	case SettingDependOnService, SettingDependOnGroup:
+		return readDependencies(service.Dependencies, setting), nil
 	}
 
 	return nil, fmt.Errorf("unsupported setting %q", setting)
+}
+
+// Windows stores service and load-order group dependencies in one list.
+const dependencyGroupPrefix = "+"
+
+func applyDependencies(service *Service, setting Setting, names []string) error {
+	groups := setting == SettingDependOnGroup
+	var requested []string
+	combined := false
+	for _, name := range names {
+		dependency := name
+		if groups {
+			dependency = dependencyGroupPrefix + name
+		}
+		entry, prefixed := strings.CutPrefix(dependency, dependencyGroupPrefix)
+		if strings.TrimSpace(entry) == "" || strings.ContainsRune(name, 0) {
+			return fmt.Errorf("invalid %s entry %q", setting, name)
+		}
+		combined = combined || (!groups && prefixed)
+		requested = append(requested, dependency)
+	}
+
+	// Existing commands with +Group entries explicitly set the combined list.
+	if !combined {
+		for _, dependency := range service.Dependencies {
+			if strings.HasPrefix(dependency, dependencyGroupPrefix) != groups {
+				requested = append(requested, dependency)
+			}
+		}
+	}
+	service.Dependencies = requested
+	return nil
+}
+
+func readDependencies(dependencies []string, setting Setting) []string {
+	groups := setting == SettingDependOnGroup
+	var names []string
+	for _, dependency := range dependencies {
+		name, group := strings.CutPrefix(dependency, dependencyGroupPrefix)
+		if group == groups {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func applyExitSetting(service *Service, additional string, values []string, reset bool) error {

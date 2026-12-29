@@ -69,6 +69,12 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	status := svc.Status{State: svc.StartPending}
 	changes <- status
 
+	if err := hooks.prepareOutput(); err != nil {
+		logger.Errorf("open redirected logs: %v", err)
+		return false, 3
+	}
+	defer hooks.closeOutput()
+
 	state.startRequestedCount++
 	if exitCode, err := hooks.RunSync(config.HookStartPre, "START", nil); err != nil {
 		logger.Errorf("start pre-hook failed: %v", err)
@@ -80,7 +86,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 		logger.Warnf("start pre-hook exited with code %d", exitCode)
 	}
 
-	process, err := runtime.Start(cfg, logger)
+	process, err := runtime.Start(cfg, logger, hooks.output)
 	if err != nil {
 		logger.Errorf("start managed process: %v", err)
 		return false, 3
@@ -144,10 +150,14 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				} else if exitCode != 0 {
 					logger.Warnf("rotate pre-hook exited with code %d", exitCode)
 				}
+				var rotateErr error
 				if process != nil {
-					if err := process.Rotate(); err != nil {
-						logger.Warnf("rotate managed logs: %v", err)
-					}
+					rotateErr = process.Rotate()
+				} else if hooks.output != nil {
+					rotateErr = hooks.output.Rotate()
+				}
+				if rotateErr != nil {
+					logger.Warnf("rotate managed logs: %v", rotateErr)
 				}
 				hooks.RunAsync(config.HookRotatePost, state.lastControl, process)
 
@@ -211,6 +221,10 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 					return false, 0
 				}
 
+				if err := hooks.prepareOutput(); err != nil {
+					logger.Errorf("reopen redirected logs: %v", err)
+					return false, 4
+				}
 				state.startRequestedCount++
 				if exitCode, err := hooks.RunSync(config.HookStartPre, "START", nil); err != nil {
 					logger.Errorf("start pre-hook failed: %v", err)
@@ -221,7 +235,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				} else if exitCode != 0 {
 					logger.Warnf("start pre-hook exited with code %d", exitCode)
 				}
-				process, err = runtime.Start(cfg, logger)
+				process, err = runtime.Start(cfg, logger, hooks.output)
 				if err != nil {
 					logger.Errorf("restart managed process: %v", err)
 					return false, 4

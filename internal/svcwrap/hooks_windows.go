@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jonlabelle/nssm-redux/internal/config"
@@ -27,6 +28,8 @@ type hookRunner struct {
 	serviceStart time.Time
 	state        *serviceState
 	logger       *serviceLogger
+	output       *runtime.Output
+	outputHooks  sync.WaitGroup
 }
 
 type serviceState struct {
@@ -40,15 +43,29 @@ type serviceState struct {
 }
 
 func (h *hookRunner) RunSync(hook config.Hook, trigger string, process *runtime.Process) (int, error) {
-	return h.run(hook, trigger, process)
+	cmd, cancel := h.command(hook, trigger, process)
+	if cmd == nil {
+		return 0, nil
+	}
+	defer cancel()
+	return runHook(hook, cmd)
 }
 
 func (h *hookRunner) RunAsync(hook config.Hook, trigger string, process *runtime.Process) {
-	if !h.hasHook(hook) {
+	cmd, cancel := h.command(hook, trigger, process)
+	if cmd == nil {
 		return
 	}
+	redirected := h.output != nil
+	if redirected {
+		h.outputHooks.Add(1)
+	}
 	go func() {
-		if exitCode, err := h.run(hook, trigger, process); err != nil {
+		if redirected {
+			defer h.outputHooks.Done()
+		}
+		defer cancel()
+		if exitCode, err := runHook(hook, cmd); err != nil {
 			h.logger.Warnf("hook %s failed: %v", hook, err)
 		} else if exitCode != 0 {
 			h.logger.Warnf("hook %s exited with code %d", hook, exitCode)
@@ -56,19 +73,37 @@ func (h *hookRunner) RunAsync(hook config.Hook, trigger string, process *runtime
 	}()
 }
 
-func (h *hookRunner) hasHook(hook config.Hook) bool {
-	command, ok := h.cfg.Hooks[hook]
-	return ok && strings.TrimSpace(command) != ""
+func (h *hookRunner) prepareOutput() error {
+	if !h.cfg.RedirectHook || (h.cfg.StdoutPath == "" && h.cfg.StderrPath == "") {
+		return nil
+	}
+	h.closeOutput()
+	output, err := runtime.OpenOutput(h.cfg)
+	if err != nil {
+		return err
+	}
+	h.output = output
+	return nil
 }
 
-func (h *hookRunner) run(hook config.Hook, trigger string, process *runtime.Process) (int, error) {
-	command, ok := h.cfg.Hooks[hook]
-	if !ok || strings.TrimSpace(command) == "" {
-		return 0, nil
+func (h *hookRunner) closeOutput() {
+	if h.output == nil {
+		return
+	}
+	h.outputHooks.Wait()
+	if err := h.output.Close(); err != nil {
+		h.logger.Warnf("close redirected logs: %v", err)
+	}
+	h.output = nil
+}
+
+func (h *hookRunner) command(hook config.Hook, trigger string, process *runtime.Process) (*exec.Cmd, context.CancelFunc) {
+	command := h.cfg.Hooks[hook]
+	if strings.TrimSpace(command) == "" {
+		return nil, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
-	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "cmd.exe", "/d", "/s", "/c", command)
 	cmd.Dir = h.cfg.Directory
@@ -76,7 +111,11 @@ func (h *hookRunner) run(hook config.Hook, trigger string, process *runtime.Proc
 		support.MergeEnvironment(os.Environ(), h.cfg.Environment, h.cfg.EnvironmentExtra),
 		h.hookEnv(hook, trigger, process)...,
 	)
+	h.output.AttachHook(cmd)
+	return cmd, cancel
+}
 
+func runHook(hook config.Hook, cmd *exec.Cmd) (int, error) {
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("start hook %s: %w", hook, err)
 	}

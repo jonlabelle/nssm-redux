@@ -117,7 +117,7 @@ func Save(service config.Service) error {
 	scmConfig.Description = service.Description
 	scmConfig.StartType = startType
 	scmConfig.DelayedAutoStart = delayed
-	scmConfig.Dependencies = append([]string(nil), service.Dependencies...)
+	scmConfig.Dependencies = nil // Leave dependencies to SetDependencies.
 
 	if err := serviceHandle.UpdateConfig(scmConfig); err != nil {
 		return fmt.Errorf("update service config: %w", err)
@@ -257,7 +257,7 @@ func openService(name string) (*mgr.Mgr, *mgr.Service, mgr.Config, error) {
 		return nil, nil, mgr.Config{}, fmt.Errorf("open service %s: %w", name, err)
 	}
 
-	scmConfig, err := serviceHandle.Config()
+	scmConfig, err := queryServiceConfig(serviceHandle.Handle)
 	if err != nil {
 		serviceHandle.Close()
 		manager.Disconnect()
@@ -392,6 +392,9 @@ func saveParameters(service config.Service) error {
 	if err := saveHooks(service); err != nil {
 		return err
 	}
+	if err := setDefaultedBool(key, string(config.SettingAppRedirectHook), service.RedirectHook, false); err != nil {
+		return err
+	}
 	if err := setDefaultedBool(key, string(config.SettingAppRotateFiles), service.Logging.Enabled, false); err != nil {
 		return err
 	}
@@ -461,6 +464,7 @@ func loadParameters(service *config.Service) error {
 	service.StopConsoleDelay = getMillisecondsValue(key, string(config.SettingAppStopMethodConsole), 1500*time.Millisecond)
 	service.StopWindowDelay = getMillisecondsValue(key, string(config.SettingAppStopMethodWindow), 1500*time.Millisecond)
 	service.StopThreadsDelay = getMillisecondsValue(key, string(config.SettingAppStopMethodThreads), 1500*time.Millisecond)
+	service.RedirectHook = getBoolValue(key, string(config.SettingAppRedirectHook), false)
 	service.Logging.Enabled = getBoolValue(key, string(config.SettingAppRotateFiles), false)
 	service.Logging.Online = getBoolValue(key, string(config.SettingAppRotateOnline), false)
 	service.Logging.AgeThreshold = getSecondsValue(key, string(config.SettingAppRotateSeconds), 0)

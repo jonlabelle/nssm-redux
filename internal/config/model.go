@@ -42,10 +42,11 @@ type Service struct {
 	Directory         string
 	Environment       []string
 	EnvironmentExtra  []string
-	Dependencies      []string
+	Dependencies      []string // SCM encodes load-order groups with a leading '+'.
 	Priority          PriorityClass
 	Affinity          AffinityMask
 	Hooks             map[Hook]string
+	RedirectHook      bool
 	Logging           LogRotationSettings
 	StdinPath         string
 	StdoutPath        string

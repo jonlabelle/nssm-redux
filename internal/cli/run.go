@@ -286,6 +286,10 @@ func runSet(args []string, reset bool) error {
 		valuesStart = 3
 	}
 
+	if spec.Name == config.SettingDependOnService || spec.Name == config.SettingDependOnGroup {
+		return scm.SetDependencies(args[0], spec.Name, args[valuesStart:], reset)
+	}
+
 	cfg, err := scm.Load(args[0])
 	if err != nil {
 		return err

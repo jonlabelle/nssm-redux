@@ -139,7 +139,9 @@ For complete configurations, see the [log path and rotation examples](examples.m
 
 At child startup, an existing log must meet every configured age and size threshold to rotate. With both thresholds set to zero, any existing log is eligible. The total size threshold in bytes is `AppRotateBytesHigh << 32 | AppRotateBytes`.
 
-Piped logs that belong only to the child rotate alongside launch. When hooks share the logs, the wrapper prepares them before `Start/Pre`. A Stop request during a restart cancels that preparation. The wrapper reopens the logs in append mode when needed to capture `Stop/Pre`. When a command exits, a pending rotation delay on its log can end early so buffered output can drain.
+Piped logs that belong only to the child rotate alongside launch. When hooks share the logs, the wrapper prepares them before `Start/Pre`. A Stop request during a restart cancels that preparation. The wrapper reopens the logs in append mode when needed to capture `Stop/Pre`. Pending hook writes and post-exit output draining can end a rotation delay early.
+
+When a timestamped archive name is already in use, the new archive gets a numeric suffix before the file extension.
 
 ### Online rotation
 

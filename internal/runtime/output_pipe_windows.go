@@ -25,6 +25,7 @@ var errOutputDrainBudget = errors.New("post-exit output drain exceeded its time 
 // OutputCapture contains the readers for one command's piped output.
 type OutputCapture struct {
 	pipes     []*outputPipe
+	hook      bool
 	drainOnce sync.Once
 	drainErr  error
 }
@@ -50,7 +51,7 @@ func (c *OutputCapture) addPipe(ctx context.Context, sink *logSink) (*os.File, e
 	ctx, cancel := context.WithCancelCause(ctx)
 	pipe := &outputPipe{sink: sink, reader: reader, writer: writer, cancel: cancel, done: make(chan struct{})}
 	c.pipes = append(c.pipes, pipe)
-	go pipe.copyOutput(ctx)
+	go pipe.copyOutput(ctx, c.hook)
 	return writer, nil
 }
 
@@ -117,8 +118,8 @@ func (c *OutputCapture) drain() error {
 		default:
 		}
 		// Wake a rotation on this sink regardless of which command started it.
-		pipe.sink.beginDrain()
-		defer pipe.sink.endDrain()
+		pipe.sink.beginDelayBypass()
+		defer pipe.sink.endDelayBypass()
 		if deadlineErr := pipe.resetIdleDeadline(true); deadlineErr != nil {
 			pipe.cancel(deadlineErr)
 			err = joinRuntimeError(err, deadlineErr)
@@ -158,7 +159,7 @@ func (p *outputPipe) closeReader() {
 	}
 }
 
-func (p *outputPipe) copyOutput(ctx context.Context) {
+func (p *outputPipe) copyOutput(ctx context.Context, hook bool) {
 	defer close(p.done)
 	defer p.cancel(nil)
 	defer p.closeReader()
@@ -180,7 +181,7 @@ func (p *outputPipe) copyOutput(ctx context.Context) {
 		}
 		n, err := p.reader.Read(buffer)
 		if n > 0 {
-			if writeErr := sink.writeOutput(ctx, buffer[:n]); writeErr != nil {
+			if writeErr := sink.writeOutput(ctx, buffer[:n], hook); writeErr != nil {
 				p.err = context.Cause(ctx)
 				if p.err == nil {
 					p.err = writeErr

@@ -108,7 +108,7 @@ func Start(service config.Service, logger Logger, output *Output) (*Process, err
 		}
 	}
 	started := time.Now()
-	capture, err := output.StartCommand(context.Background(), cmd)
+	capture, err := output.startCommand(context.Background(), cmd, false)
 	if err != nil {
 		startErr := fmt.Errorf("start managed process: %w", err)
 		if ownsOutput {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jonlabelle/nssm-redux/internal/config"
+	"golang.org/x/sys/windows"
 )
 
 // Output owns the redirected logs for a managed process and its hooks.
@@ -37,9 +38,9 @@ type logSink struct {
 	prepareOnce  sync.Once
 	prepareErr   error
 
-	drainMu      sync.Mutex
-	drainCount   int
-	drainStarted chan struct{}
+	delayMu          sync.Mutex
+	delayBypassCount int
+	delayBypassed    chan struct{}
 
 	errMu sync.Mutex
 	err   error
@@ -114,13 +115,17 @@ func (o *Output) prepare(ctx context.Context, rotateOnOpen bool) error {
 	return nil
 }
 
-// StartCommand starts a child or hook using the configured logs. The caller
-// waits for the command and drains its capture independently.
-func (o *Output) StartCommand(ctx context.Context, cmd *exec.Cmd) (*OutputCapture, error) {
+// StartHook starts a hook using the configured logs and keeps its writes
+// flowing during rollover delays. The caller waits and drains the capture.
+func (o *Output) StartHook(ctx context.Context, cmd *exec.Cmd) (*OutputCapture, error) {
+	return o.startCommand(ctx, cmd, true)
+}
+
+func (o *Output) startCommand(ctx context.Context, cmd *exec.Cmd, hook bool) (*OutputCapture, error) {
 	if o == nil {
 		return nil, cmd.Start()
 	}
-	capture := &OutputCapture{}
+	capture := &OutputCapture{hook: hook}
 	writer := func(sink *logSink) (*os.File, error) {
 		if o.piped {
 			return capture.addPipe(ctx, sink)
@@ -216,12 +221,12 @@ func (o *Output) Rotate(ctx context.Context) error {
 
 func newLogSink(path string, rotation config.LogRotationSettings, stopRotation <-chan struct{}) *logSink {
 	return &logSink{
-		path:         path,
-		rotation:     rotation,
-		stopRotation: stopRotation,
-		access:       make(chan struct{}, 1),
-		lineStart:    true,
-		drainStarted: make(chan struct{}),
+		path:          path,
+		rotation:      rotation,
+		stopRotation:  stopRotation,
+		access:        make(chan struct{}, 1),
+		lineStart:     true,
+		delayBypassed: make(chan struct{}),
 	}
 }
 
@@ -258,7 +263,13 @@ func (s *logSink) canRotateOnline() bool {
 	return s.rotation.Enabled && s.rotation.Online
 }
 
-func (s *logSink) writeOutput(ctx context.Context, data []byte) error {
+func (s *logSink) writeOutput(ctx context.Context, data []byte, hook bool) error {
+	if hook && s.rotation.RotateDelay > 0 {
+		// Wake a pending rollover before waiting for the sink. A full pipe
+		// can keep the hook from reaching its exit while the log reopens.
+		s.beginDelayBypass()
+		defer s.endDelayBypass()
+	}
 	select {
 	case s.access <- struct{}{}:
 	case <-ctx.Done():
@@ -333,8 +344,7 @@ func (s *logSink) rotate(ctx context.Context) error {
 	}
 	s.file = nil
 
-	rotated := rotatedFilename(s.path, time.Now().UTC())
-	if err := os.Rename(s.path, rotated); err != nil && !os.IsNotExist(err) {
+	if err := archiveLog(ctx, s.path, time.Now().UTC()); err != nil && !os.IsNotExist(err) {
 		file, size, openErr := openLogFile(s.path)
 		if openErr == nil {
 			s.file = file
@@ -403,29 +413,28 @@ func (s *logSink) rotateExisting(ctx context.Context) error {
 	if rotation.SizeBytes > 0 && uint64(info.Size()) < rotation.SizeBytes {
 		return nil
 	}
-	rotated := rotatedFilename(path, info.ModTime().UTC())
-	if err := os.Rename(path, rotated); err != nil {
+	if err := archiveLog(ctx, path, info.ModTime().UTC()); err != nil {
 		return err
 	}
 	s.waitForRotation(ctx)
 	return ctx.Err()
 }
 
-func (s *logSink) beginDrain() {
-	s.drainMu.Lock()
-	defer s.drainMu.Unlock()
-	if s.drainCount == 0 {
-		close(s.drainStarted)
+func (s *logSink) beginDelayBypass() {
+	s.delayMu.Lock()
+	defer s.delayMu.Unlock()
+	if s.delayBypassCount == 0 {
+		close(s.delayBypassed)
 	}
-	s.drainCount++
+	s.delayBypassCount++
 }
 
-func (s *logSink) endDrain() {
-	s.drainMu.Lock()
-	defer s.drainMu.Unlock()
-	s.drainCount--
-	if s.drainCount == 0 {
-		s.drainStarted = make(chan struct{})
+func (s *logSink) endDelayBypass() {
+	s.delayMu.Lock()
+	defer s.delayMu.Unlock()
+	s.delayBypassCount--
+	if s.delayBypassCount == 0 {
+		s.delayBypassed = make(chan struct{})
 	}
 }
 
@@ -433,23 +442,63 @@ func (s *logSink) waitForRotation(ctx context.Context) {
 	if s.rotation.RotateDelay <= 0 {
 		return
 	}
-	s.drainMu.Lock()
-	drainStarted := s.drainStarted
-	s.drainMu.Unlock()
+	s.delayMu.Lock()
+	delayBypassed := s.delayBypassed
+	s.delayMu.Unlock()
 	timer := time.NewTimer(s.rotation.RotateDelay)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
 	case <-ctx.Done():
-	case <-drainStarted:
+	case <-delayBypassed:
 	case <-s.stopRotation:
 	}
 }
 
-func rotatedFilename(path string, now time.Time) string {
+func archiveLog(ctx context.Context, path string, timestamp time.Time) error {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	source, err := windows.UTF16PtrFromString(logMovePath(path))
+	if err != nil {
+		return err
+	}
 	ext := filepath.Ext(path)
-	base := strings.TrimSuffix(path, ext)
-	return fmt.Sprintf("%s-%s%s", base, now.Format("20060102T150405.000"), ext)
+	base := strings.TrimSuffix(path, ext) + "-" + timestamp.Format("20060102T150405.000")
+	for suffix := 0; ; suffix++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		target := base + ext
+		if suffix > 0 {
+			target = fmt.Sprintf("%s-%d%s", base, suffix, ext)
+		}
+		destination, err := windows.UTF16PtrFromString(logMovePath(target))
+		if err != nil {
+			return err
+		}
+		// Leave the existing archive in place if another rollover used this name.
+		switch err := windows.MoveFileEx(source, destination, 0); err {
+		case nil:
+			return nil
+		case windows.ERROR_ALREADY_EXISTS, windows.ERROR_FILE_EXISTS:
+			continue
+		default:
+			return &os.LinkError{Op: "rename", Old: path, New: target, Err: err}
+		}
+	}
+}
+
+// logMovePath preserves long path support for the direct Windows API call.
+func logMovePath(path string) string {
+	if len(path) < 248 || strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\\.\`) || strings.HasPrefix(path, `\??\`) {
+		return path
+	}
+	if unc, ok := strings.CutPrefix(path, `\\`); ok {
+		return `\\?\UNC\` + unc
+	}
+	return `\\?\` + path
 }
 
 func openLogFile(path string) (*os.File, uint64, error) {

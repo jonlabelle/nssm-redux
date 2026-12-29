@@ -63,6 +63,74 @@ func TestSuccessfulHookCanFinishDuringDelayedRotation(t *testing.T) {
 	}
 }
 
+func TestVerboseStartPreCanAbortDuringRotation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	service := config.Default("verbose-start-pre-test")
+	service.Directory = t.TempDir()
+	service.StdoutPath = "hook.log"
+	service.RedirectHook = true
+	service.Logging = config.LogRotationSettings{Enabled: true, Online: true, SizeBytes: 8192, RotateDelay: time.Hour}
+	service.Hooks[config.HookStartPre] = "abort-start.cmd"
+	payload := strings.Repeat("x", 256*1024)
+	if err := os.WriteFile(filepath.Join(service.Directory, "payload.txt"), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "@echo off\r\ntype payload.txt\r\nexit /b 99\r\n"
+	if err := os.WriteFile(filepath.Join(service.Directory, "abort-start.cmd"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := runtime.OpenOutput(ctx, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := &hookRunner{
+		cfg: service, state: &serviceState{}, serviceStart: time.Now(), output: output,
+		logger: &serviceLogger{fallback: log.New(io.Discard, "", 0)},
+	}
+	defer hooks.closeOutput()
+
+	// Start the hook while a manual rotation is waiting to reopen the log.
+	rotated := make(chan error, 1)
+	go func() { rotated <- output.Rotate(ctx) }()
+	pattern := filepath.Join(service.Directory, "hook-*.log")
+	waitForLogArchive(t, ctx, pattern)
+	hookCtx, cancelHook := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelHook()
+	if code, err := hooks.runSync(hookCtx, config.HookStartPre, "START", nil); err != nil || code != hookAbortExitCode {
+		t.Fatalf("Start/Pre returned %d, %v, want abort exit code %d", code, err, hookAbortExitCode)
+	}
+	select {
+	case err := <-rotated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-hookCtx.Done():
+		t.Fatal("hook output did not release the manual rotation delay")
+	}
+
+	archives, err := filepath.Glob(pattern)
+	if err != nil || len(archives) < 2 {
+		t.Fatalf("archives = %q, %v, want manual and size-triggered rotations", archives, err)
+	}
+	logged := 0
+	for _, path := range append(archives, filepath.Join(service.Directory, service.StdoutPath)) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) > len(payload) || string(data) != payload[:len(data)] {
+			t.Errorf("unexpected log output in %s", path)
+		}
+		logged += len(data)
+	}
+	if logged != len(payload) {
+		t.Errorf("logs contain %d of %d hook output bytes", logged, len(payload))
+	}
+}
+
 func TestRestartAcceptsStopWhileRedirectedHooksFinish(t *testing.T) {
 	t.Parallel()
 
@@ -223,8 +291,6 @@ func TestRotationRequestsCoalesce(t *testing.T) {
 	if workers != 1 || !pending {
 		t.Fatalf("rotation workers = %d, pending = %t, want one worker with one queued rotation", workers, pending)
 	}
-	// Archive names include milliseconds, so keep the two rollover times distinct.
-	time.Sleep(20 * time.Millisecond)
 	output.SkipRotationDelay()
 	if idle := hooks.pendingOutputHooks(); idle != nil {
 		select {

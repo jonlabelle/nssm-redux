@@ -249,7 +249,7 @@ func (h *hookRunner) command(parent context.Context, hook config.Hook, trigger s
 }
 
 func (h *hookRunner) runHook(ctx context.Context, hook config.Hook, cmd *exec.Cmd, output *runtime.Output) (int, error) {
-	capture, err := output.StartCommand(ctx, cmd)
+	capture, err := output.StartHook(ctx, cmd)
 	if err != nil {
 		return 0, fmt.Errorf("start hook %s: %w", hook, err)
 	}

@@ -279,6 +279,10 @@ func waitForState(serviceHandle *mgr.Service, want svc.State) error {
 		if status.State == want {
 			return nil
 		}
+		if want == svc.Running && status.State == svc.Stopped {
+			return fmt.Errorf("service stopped during startup (Windows exit code %d, service exit code %d)",
+				status.Win32ExitCode, status.ServiceSpecificExitCode)
+		}
 		if want == svc.Running && status.State == svc.StartPending && status.CheckPoint > checkpoint {
 			checkpoint = status.CheckPoint
 			deadline = time.Now().Add(max(defaultWait, time.Duration(status.WaitHint)*time.Millisecond))

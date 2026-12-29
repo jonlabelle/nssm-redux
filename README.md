@@ -1,6 +1,8 @@
 # NSSM Redux
 
 [![CI](https://github.com/jonlabelle/nssm-redux/actions/workflows/ci.yml/badge.svg)](https://github.com/jonlabelle/nssm-redux/actions/workflows/ci.yml)
+[![go vulnerability check](https://github.com/jonlabelle/nssm-redux/actions/workflows/govulncheck.yml/badge.svg)](https://github.com/jonlabelle/nssm-redux/actions/workflows/govulncheck.yml)
+[![code-ql](https://github.com/jonlabelle/nssm-redux/actions/workflows/codeql.yml/badge.svg)](https://github.com/jonlabelle/nssm-redux/actions/workflows/codeql.yml)
 [![Latest release](https://img.shields.io/github/v/release/jonlabelle/nssm-redux?label=release)](https://github.com/jonlabelle/nssm-redux/releases/latest)
 
 <p align="center"><img src="./docs/images/nssm-redux-logo.svg" alt="NSSM Redux" width="120" /></p>

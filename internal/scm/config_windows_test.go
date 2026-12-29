@@ -4,6 +4,7 @@ package scm
 
 import (
 	"crypto/rand"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,8 @@ func TestDependencyLockSerializesServiceNameVariants(t *testing.T) {
 	t.Parallel()
 
 	name := "nssmr-test-" + rand.Text()
-	unlock, err := lockDependencies(name)
+	path := filepath.Join(t.TempDir(), "dependencies.lock")
+	unlock, err := lockDependencyFile(path, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +28,7 @@ func TestDependencyLockSerializesServiceNameVariants(t *testing.T) {
 	}()
 	acquired := make(chan error, 1)
 	go func() {
-		release, err := lockDependencies(strings.ToLower(name))
+		release, err := lockDependencyFile(path, strings.ToLower(name))
 		if err == nil {
 			release()
 		}

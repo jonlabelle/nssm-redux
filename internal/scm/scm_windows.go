@@ -268,7 +268,9 @@ func openService(name string) (*mgr.Mgr, *mgr.Service, mgr.Config, error) {
 }
 
 func waitForState(serviceHandle *mgr.Service, want svc.State) error {
-	deadline := time.Now().Add(30 * time.Second)
+	const defaultWait = 30 * time.Second
+	deadline := time.Now().Add(defaultWait)
+	var checkpoint uint32
 	for time.Now().Before(deadline) {
 		status, err := serviceHandle.Query()
 		if err != nil {
@@ -276,6 +278,10 @@ func waitForState(serviceHandle *mgr.Service, want svc.State) error {
 		}
 		if status.State == want {
 			return nil
+		}
+		if want == svc.Running && status.State == svc.StartPending && status.CheckPoint > checkpoint {
+			checkpoint = status.CheckPoint
+			deadline = time.Now().Add(max(defaultWait, time.Duration(status.WaitHint)*time.Millisecond))
 		}
 		time.Sleep(300 * time.Millisecond)
 	}

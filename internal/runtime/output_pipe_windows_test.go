@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,8 +21,8 @@ func TestOutputDrainAfterEOF(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "output.log")
-	sink, err := openLogSink(path, config.LogRotationSettings{}, nil)
-	if err != nil {
+	sink := newLogSink(path, config.LogRotationSettings{}, nil)
+	if err := sink.prepare(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = sink.close() }()
@@ -51,8 +52,8 @@ func TestOutputDrainFlushesBufferedWritesBeforeTimingOut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "output.log")
-	sink, err := openLogSink(path, config.LogRotationSettings{}, nil)
-	if err != nil {
+	sink := newLogSink(path, config.LogRotationSettings{}, nil)
+	if err := sink.prepare(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = sink.close() }()
@@ -96,6 +97,130 @@ func TestOutputDrainFlushesBufferedWritesBeforeTimingOut(t *testing.T) {
 	}
 }
 
+func TestOutputDrainBoundsContinuousWrites(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	sink := newLogSink(filepath.Join(t.TempDir(), "output.log"), config.LogRotationSettings{}, nil)
+	defer func() { _ = sink.close() }()
+	capture := &OutputCapture{}
+	writer, err := capture.addPipe(ctx, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := make(chan struct{})
+	go func() {
+		defer close(writes)
+		defer func() { _ = writer.Close() }()
+		ticker := time.NewTicker(30 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if _, err := writer.WriteString("descendant output\n"); err != nil {
+				return
+			}
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	if err := capture.Drain(); !errors.Is(err, errOutputDrainBudget) {
+		t.Fatalf("Drain() = %v, want the post-exit budget error", err)
+	}
+	<-writes
+}
+
+func TestProcessRuntimeExcludesOutputDrain(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	sink := newLogSink(filepath.Join(t.TempDir(), "output.log"), config.LogRotationSettings{}, nil)
+	defer func() { _ = sink.close() }()
+	capture := &OutputCapture{}
+	writer, err := capture.addPipe(ctx, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Retain the writer to simulate a descendant that inherited stdout.
+	defer func() { _ = writer.Close() }()
+	cmd := exec.CommandContext(ctx, "cmd.exe", "/d", "/c", "exit", "0")
+	cmd.Stdout = writer
+	process := &Process{cmd: cmd, done: make(chan Result, 1), capture: capture, started: time.Now()}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go process.wait()
+	select {
+	case result := <-process.Wait():
+		if result.ExitCode != 0 || !errors.Is(result.Err, os.ErrDeadlineExceeded) {
+			t.Fatalf("managed child returned %+v, want a successful child and an idle drain error", result)
+		}
+		if cleanup := time.Since(process.started) - result.Runtime; cleanup < outputIdleTimeout/2 {
+			t.Fatalf("reported child runtime %s includes the output drain", result.Runtime)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for the child result")
+	}
+}
+
+func TestPipedStartupRotationDoesNotDelayLaunch(t *testing.T) {
+	t.Parallel()
+
+	executable, err := exec.LookPath("cmd.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := config.Default("startup-log-test")
+	service.Executable = executable
+	service.Arguments = "/d /c echo child-output"
+	service.Directory = t.TempDir()
+	service.StdoutPath = "child.log"
+	service.NoConsole = true
+	service.KillProcessTree = false
+	service.Logging = config.LogRotationSettings{Enabled: true, TimestampLog: true, RotateDelay: 15 * time.Second}
+	logPath := filepath.Join(service.Directory, service.StdoutPath)
+	if err := os.WriteFile(logPath, []byte("old log"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	type startResult struct {
+		process *Process
+		err     error
+	}
+	started := make(chan startResult, 1)
+	go func() {
+		process, err := Start(service, nil, nil)
+		started <- startResult{process, err}
+	}()
+	var process *Process
+	select {
+	case result := <-started:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		process = result.process
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup rotation delay blocked the piped child launch")
+	}
+	select {
+	case result := <-process.Wait():
+		if result.ExitCode != 0 || result.Err != nil {
+			t.Fatalf("managed child returned %+v", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for child output")
+	}
+	archives, err := filepath.Glob(filepath.Join(service.Directory, "child-*.log"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("startup archives = %q, %v, want one", archives, err)
+	}
+	if data, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(data), "child-output") {
+		t.Fatalf("current child log = %q, %v", data, err)
+	}
+}
+
 func TestDetachedChildKeepsDirectOutput(t *testing.T) {
 	const signalEnv = "NSSMR_TEST_DETACH_SIGNAL"
 	if signal := os.Getenv(signalEnv); signal != "" {
@@ -127,7 +252,7 @@ func TestDetachedChildKeepsDirectOutput(t *testing.T) {
 	service.KillProcessTree = false
 	service.StopMethodSkip = config.StopMethodAll
 	service.StdoutPath = "child.log"
-	output, err := OpenOutput(service)
+	output, err := OpenOutput(t.Context(), service)
 	if err != nil {
 		t.Fatal(err)
 	}

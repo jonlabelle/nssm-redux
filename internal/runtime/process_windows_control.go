@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -120,7 +121,7 @@ func (p *Process) Stop() (bool, error) {
 	}
 
 	if !methods.Has(config.StopMethodTerminate) {
-		p.capture.abort()
+		p.capture.abort(nil)
 		return true, warnErr
 	}
 
@@ -140,11 +141,11 @@ func (p *Process) Stop() (bool, error) {
 }
 
 // Rotate requests online log rotation when AppRotateOnline is enabled.
-func (p *Process) Rotate() error {
+func (p *Process) Rotate(ctx context.Context) error {
 	if p == nil {
 		return fmt.Errorf("rotation is not configured")
 	}
-	return p.output.Rotate()
+	return p.output.Rotate(ctx)
 }
 
 func (p *Process) waitForCompletion() error {

@@ -69,11 +69,17 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	status := svc.Status{State: svc.StartPending}
 	changes <- status
 
-	if err := hooks.prepareOutput(); err != nil {
+	defer func() {
+		hooks.stopRotations()
+		hooks.closeOutput()
+	}()
+	if stop, err := h.prepareHookOutput(requests, changes, &status, hooks); err != nil {
 		logger.Errorf("open redirected logs: %v", err)
 		return false, 3
+	} else if stop != "" {
+		finishService(requests, changes, hooks, nil, stop)
+		return false, 0
 	}
-	defer hooks.closeOutput()
 
 	state.startRequestedCount++
 	if exitCode, err := hooks.RunSync(config.HookStartPre, "START", nil); err != nil {
@@ -118,32 +124,8 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				finishService(requests, changes, hooks, process, controlName(request.Cmd))
 				return false, 0
 
-			case rotateControl:
-				state.lastControl = controlName(request.Cmd)
-				if exitCode, err := hooks.RunSync(config.HookRotatePre, state.lastControl, process); err != nil {
-					logger.Warnf("rotate pre-hook failed: %v", err)
-				} else if exitCode != 0 {
-					logger.Warnf("rotate pre-hook exited with code %d", exitCode)
-				}
-				var rotateErr error
-				if process != nil {
-					rotateErr = process.Rotate()
-				} else if hooks.output != nil {
-					rotateErr = hooks.output.Rotate()
-				}
-				if rotateErr != nil {
-					logger.Warnf("rotate managed logs: %v", rotateErr)
-				}
-				hooks.RunAsync(config.HookRotatePost, state.lastControl, process)
-
-			case svc.PowerEvent:
-				state.lastControl = controlName(request.Cmd)
-				switch request.EventType {
-				case powerResumeAutoEvent:
-					hooks.RunAsync(config.HookPowerResume, state.lastControl, process)
-				case powerStatusChangeEvent:
-					hooks.RunAsync(config.HookPowerChange, state.lastControl, process)
-				}
+			case rotateControl, svc.PowerEvent:
+				hooks.handleRuntimeControl(request, process)
 			}
 
 		case result, ok := <-results:
@@ -171,7 +153,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 
 			case config.ExitActionExit:
 				logger.Infof("managed process exited with code %d; stopping service", result.ExitCode)
-				if hooks.output != nil {
+				if hooks.output != nil || hooks.pendingOutputHooks() != nil {
 					finishService(requests, changes, hooks, nil, "")
 				}
 				if result.ExitCode < 0 {
@@ -192,9 +174,12 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 					return false, 0
 				}
 
-				if err := hooks.prepareOutput(); err != nil {
+				if stop, err := h.prepareHookOutput(requests, changes, &status, hooks); err != nil {
 					logger.Errorf("reopen redirected logs: %v", err)
 					return false, 4
+				} else if stop != "" {
+					finishService(requests, changes, hooks, nil, stop)
+					return false, 0
 				}
 				state.startRequestedCount++
 				if exitCode, err := hooks.RunSync(config.HookStartPre, "START", nil); err != nil {
@@ -230,6 +215,7 @@ func finishService(requests <-chan svc.ChangeRequest, changes chan<- svc.Status,
 	const hookWaitHint = hookTimeout + 5*time.Second
 	status := svc.Status{State: svc.StopPending, CheckPoint: 1, WaitHint: waitHintFor(hookWaitHint)}
 	changes <- status
+	hooks.stopRotations()
 
 	progress := make(chan time.Duration, 2)
 	done := make(chan struct{})
@@ -339,14 +325,8 @@ func (h *serviceHandler) waitForRestartWindow(
 			}
 		case svc.Stop, svc.Shutdown:
 			return controlName(request.Cmd), resetThrottle
-		case svc.PowerEvent:
-			hooks.state.lastControl = controlName(request.Cmd)
-			switch request.EventType {
-			case powerResumeAutoEvent:
-				hooks.RunAsync(config.HookPowerResume, hooks.state.lastControl, nil)
-			case powerStatusChangeEvent:
-				hooks.RunAsync(config.HookPowerChange, hooks.state.lastControl, nil)
-			}
+		case rotateControl, svc.PowerEvent:
+			hooks.handleRuntimeControl(request, nil)
 		}
 	}
 }

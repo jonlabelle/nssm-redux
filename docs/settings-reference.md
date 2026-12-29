@@ -93,7 +93,7 @@ Hooks run through `cmd.exe /d /s /c` with a 30-second timeout and inherit the me
 
 With `AppRedirectHook` enabled, the wrapper opens the logs before `Start/Pre` and lets outstanding redirected hooks finish before closing the logs on service exit or reopening them for a child restart.
 
-Timestamps and online rotation use pipes. After a command exits, the wrapper drains buffered output and times out idle pipes that descendants keep open. A hook's output warning leaves its exit code intact. Plain append-only logs use file handles, which a detached child can keep writing to after the service stops.
+Timestamps and online rotation use pipes. After a command exits, the wrapper drains buffered output with a two-second idle timeout and a five-second total drain budget. An output warning leaves a hook's exit code intact. Plain append-only logs use file handles, which a detached child can keep writing to after the service stops.
 
 | Variable                     | Meaning                                                                                                                    |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -139,6 +139,8 @@ For complete configurations, see the [log path and rotation examples](examples.m
 
 At child startup, an existing log must meet every configured age and size threshold to rotate. With both thresholds set to zero, any existing log is eligible. The total size threshold in bytes is `AppRotateBytesHigh << 32 | AppRotateBytes`.
 
+Piped logs that belong only to the child rotate alongside launch. When hooks share the logs, the wrapper prepares them before `Start/Pre`. A Stop request during a restart cancels that preparation. When a command exits, an outstanding rotation delay can end early so its buffered output can drain.
+
 ### Online rotation
 
 Redirect `AppStdout` or `AppStderr` and set both `AppRotateFiles` and `AppRotateOnline` to `1`. Restart the service to load these settings. Run `nssmr rotate <service>` for manual rotation, or set a size threshold for automatic rollover while the child runs.
@@ -157,6 +159,8 @@ Redirect `AppStdout` or `AppStderr` and set both `AppRotateFiles` and `AppRotate
 | `ObjectName`      | Service account, plus a password for custom accounts                                           | SCM logon identity. Built-in accounts and `NT Service\<service>` need no password.                   | Reset returns to `LocalSystem`.    | `nssmr set MyService ObjectName "NT AUTHORITY\LocalService"` |
 
 `DependOnService` and `DependOnGroup` manage their lists independently. A `DependOnService` command that includes an explicit `+GroupName` entry replaces both lists for compatibility with existing commands. `get` prints group names without the `+` prefix.
+
+Concurrent edits to the same service use an empty `nssmr-dependencies.lock` file in the system Windows directory. The file is shared across sessions and access is restricted to administrators and SYSTEM.
 
 For a custom account, supply the password as the final argument, as in `nssmr set MyService ObjectName 'ACME\svc-worker' '<password>'`. Windows can record command-line arguments in plain text when process command-line auditing is enabled. [Microsoft's process command-line auditing documentation](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/command-line-process-auditing)
 

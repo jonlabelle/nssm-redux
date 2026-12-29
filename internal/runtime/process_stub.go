@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -58,6 +59,6 @@ func (p *Process) Stop() (bool, error) {
 }
 
 // Rotate returns an unsupported error on non-Windows platforms.
-func (p *Process) Rotate() error {
+func (p *Process) Rotate(_ context.Context) error {
 	return ErrUnsupported
 }

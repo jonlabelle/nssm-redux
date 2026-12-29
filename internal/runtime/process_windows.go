@@ -96,9 +96,15 @@ func Start(service config.Service, logger Logger, output *Output) (*Process, err
 
 	ownsOutput := output == nil
 	if ownsOutput {
-		output, err = openOutput(service, dir)
+		output, err = configureOutput(service, dir)
 		if err != nil {
 			return nil, err
+		}
+		// A piped child can start while the capture workers rotate and open its logs.
+		if output != nil && !output.piped {
+			if err := output.prepare(context.Background()); err != nil {
+				return nil, joinRuntimeError(err, output.Close())
+			}
 		}
 	}
 	started := time.Now()
@@ -167,6 +173,7 @@ func (p *Process) wait() {
 	defer close(p.done)
 
 	err := p.cmd.Wait()
+	elapsed := time.Since(p.started)
 	exitCode := 1
 	if p.cmd.ProcessState != nil {
 		exitCode = p.cmd.ProcessState.ExitCode()
@@ -177,9 +184,6 @@ func (p *Process) wait() {
 		_ = p.terminateJob(uint32(exitCode))
 	}
 	p.closeJob()
-	if p.capture != nil {
-		close(p.capture.finishRotation)
-	}
 	err = joinRuntimeError(err, p.capture.Drain())
 	if p.ownsOutput {
 		err = joinRuntimeError(err, p.output.Close())
@@ -189,7 +193,7 @@ func (p *Process) wait() {
 
 	p.done <- Result{
 		ExitCode: exitCode,
-		Runtime:  time.Since(p.started),
+		Runtime:  elapsed,
 		Err:      err,
 	}
 }

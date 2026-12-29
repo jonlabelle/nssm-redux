@@ -15,6 +15,7 @@ import (
 	"github.com/jonlabelle/nssm-redux/internal/config"
 	"github.com/jonlabelle/nssm-redux/internal/runtime"
 	"github.com/jonlabelle/nssm-redux/internal/support"
+	"golang.org/x/sys/windows/svc"
 )
 
 const (
@@ -33,6 +34,10 @@ type hookRunner struct {
 	outputMu    sync.Mutex
 	outputHooks int
 	outputIdle  chan struct{}
+
+	rotationCtx    context.Context
+	cancelRotation context.CancelFunc
+	rotationSlot   chan struct{}
 }
 
 type serviceState struct {
@@ -46,7 +51,11 @@ type serviceState struct {
 }
 
 func (h *hookRunner) RunSync(hook config.Hook, trigger string, process *runtime.Process) (int, error) {
-	cmd, ctx, cancel := h.command(hook, trigger, process)
+	return h.runSync(context.Background(), hook, trigger, process)
+}
+
+func (h *hookRunner) runSync(parent context.Context, hook config.Hook, trigger string, process *runtime.Process) (int, error) {
+	cmd, ctx, cancel := h.command(parent, hook, trigger, process)
 	if cmd == nil {
 		return 0, nil
 	}
@@ -55,18 +64,13 @@ func (h *hookRunner) RunSync(hook config.Hook, trigger string, process *runtime.
 }
 
 func (h *hookRunner) RunAsync(hook config.Hook, trigger string, process *runtime.Process) {
-	cmd, ctx, cancel := h.command(hook, trigger, process)
+	cmd, ctx, cancel := h.command(context.Background(), hook, trigger, process)
 	if cmd == nil {
 		return
 	}
 	output := h.output
 	if output != nil {
-		h.outputMu.Lock()
-		if h.outputHooks == 0 {
-			h.outputIdle = make(chan struct{})
-		}
-		h.outputHooks++
-		h.outputMu.Unlock()
+		h.beginOutputHook()
 	}
 	go func() {
 		if output != nil {
@@ -79,6 +83,15 @@ func (h *hookRunner) RunAsync(hook config.Hook, trigger string, process *runtime
 			h.logger.Warnf("hook %s exited with code %d", hook, exitCode)
 		}
 	}()
+}
+
+func (h *hookRunner) beginOutputHook() {
+	h.outputMu.Lock()
+	defer h.outputMu.Unlock()
+	if h.outputHooks == 0 {
+		h.outputIdle = make(chan struct{})
+	}
+	h.outputHooks++
 }
 
 func (h *hookRunner) finishOutputHook() {
@@ -97,23 +110,78 @@ func (h *hookRunner) pendingOutputHooks() <-chan struct{} {
 	return h.outputIdle
 }
 
-func (h *hookRunner) prepareOutput() error {
-	if !h.cfg.RedirectHook || (h.cfg.StdoutPath == "" && h.cfg.StderrPath == "") {
-		return nil
+func (h *hookRunner) handleRuntimeControl(request svc.ChangeRequest, process *runtime.Process) {
+	h.state.lastControl = controlName(request.Cmd)
+	switch request.Cmd {
+	case rotateControl:
+		h.rotate(process)
+	case svc.PowerEvent:
+		switch request.EventType {
+		case powerResumeAutoEvent:
+			h.RunAsync(config.HookPowerResume, h.state.lastControl, process)
+		case powerStatusChangeEvent:
+			h.RunAsync(config.HookPowerChange, h.state.lastControl, process)
+		}
 	}
-	h.closeOutput()
-	output, err := runtime.OpenOutput(h.cfg)
-	if err != nil {
-		return err
+}
+
+func (h *hookRunner) rotate(process *runtime.Process) {
+	if h.rotationCtx == nil {
+		h.rotationCtx, h.cancelRotation = context.WithCancel(context.Background())
+		h.rotationSlot = make(chan struct{}, 1)
 	}
-	h.output = output
-	return nil
+	ctx := h.rotationCtx
+	state := *h.state
+	rotation := hookRunner{cfg: h.cfg, serviceStart: h.serviceStart, state: &state, logger: h.logger, output: h.output}
+	h.beginOutputHook()
+	go func() {
+		defer h.finishOutputHook()
+		select {
+		case h.rotationSlot <- struct{}{}:
+			defer func() { <-h.rotationSlot }()
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+
+		trigger := state.lastControl
+		if code, err := rotation.runSync(ctx, config.HookRotatePre, trigger, process); err != nil && ctx.Err() == nil {
+			h.logger.Warnf("rotate pre-hook failed: %v", err)
+		} else if code != 0 && ctx.Err() == nil {
+			h.logger.Warnf("rotate pre-hook exited with code %d", code)
+		}
+		var err error
+		if ctx.Err() != nil {
+			return
+		}
+		if process != nil {
+			err = process.Rotate(ctx)
+		} else if rotation.output != nil {
+			err = rotation.output.Rotate(ctx)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			h.logger.Warnf("rotate managed logs: %v", err)
+		}
+		if code, err := rotation.runSync(ctx, config.HookRotatePost, trigger, process); err != nil && ctx.Err() == nil {
+			h.logger.Warnf("rotate post-hook failed: %v", err)
+		} else if code != 0 && ctx.Err() == nil {
+			h.logger.Warnf("rotate post-hook exited with code %d", code)
+		}
+	}()
+}
+
+func (h *hookRunner) stopRotations() {
+	if h.cancelRotation != nil {
+		h.cancelRotation()
+	}
 }
 
 func (h *hookRunner) closeOutput() {
-	if h.output == nil {
-		return
-	}
 	if idle := h.pendingOutputHooks(); idle != nil {
 		<-idle
 	}
@@ -123,13 +191,13 @@ func (h *hookRunner) closeOutput() {
 	h.output = nil
 }
 
-func (h *hookRunner) command(hook config.Hook, trigger string, process *runtime.Process) (*exec.Cmd, context.Context, context.CancelFunc) {
+func (h *hookRunner) command(parent context.Context, hook config.Hook, trigger string, process *runtime.Process) (*exec.Cmd, context.Context, context.CancelFunc) {
 	command := h.cfg.Hooks[hook]
 	if strings.TrimSpace(command) == "" {
 		return nil, nil, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+	ctx, cancel := context.WithTimeout(parent, hookTimeout)
 
 	cmd := exec.CommandContext(ctx, "cmd.exe", "/d", "/s", "/c", command)
 	cmd.Dir = h.cfg.Directory

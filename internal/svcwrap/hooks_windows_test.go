@@ -27,12 +27,14 @@ func TestSuccessfulHookCanFinishDuringDelayedRotation(t *testing.T) {
 	service.RedirectHook = true
 	service.Logging = config.LogRotationSettings{Enabled: true, Online: true, SizeBytes: 1, RotateDelay: time.Hour}
 	hooks := &hookRunner{cfg: service, logger: &serviceLogger{fallback: log.New(io.Discard, "", 0)}}
-	if err := hooks.prepareOutput(); err != nil {
+	output, err := runtime.OpenOutput(t.Context(), service)
+	if err != nil {
 		t.Fatal(err)
 	}
+	hooks.output = output
 	defer hooks.closeOutput()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "cmd.exe", "/d", "/c", "echo hook-output")
 	type hookResult struct {
@@ -40,7 +42,6 @@ func TestSuccessfulHookCanFinishDuringDelayedRotation(t *testing.T) {
 		err  error
 	}
 	result := make(chan hookResult, 1)
-	output := hooks.output
 	go func() {
 		code, err := hooks.runHook(ctx, config.HookStartPre, cmd, output)
 		result <- hookResult{code: code, err: err}
@@ -50,7 +51,7 @@ func TestSuccessfulHookCanFinishDuringDelayedRotation(t *testing.T) {
 		if got.code != 0 || got.err != nil {
 			t.Fatalf("hook returned %d, %v, want successful completion", got.code, got.err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("rollover delay blocked hook completion")
 	}
 	archives, err := filepath.Glob(filepath.Join(service.Directory, "hook-*.log"))
@@ -96,6 +97,124 @@ func TestRestartAcceptsStopWhileRedirectedHooksFinish(t *testing.T) {
 	}
 }
 
+func TestStopCancelsHookLogPreparationDuringRestart(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	service := config.Default("cancel-preparation-test")
+	service.Directory = t.TempDir()
+	service.StdoutPath = "worker.log"
+	service.RedirectHook = true
+	service.Logging = config.LogRotationSettings{Enabled: true, RotateDelay: time.Hour}
+	if err := os.WriteFile(filepath.Join(service.Directory, service.StdoutPath), []byte("existing output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler := &serviceHandler{ctx: ctx}
+	hooks := &hookRunner{cfg: service}
+	requests := make(chan svc.ChangeRequest, 1)
+	changes := make(chan svc.Status, 1)
+	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop}
+	type preparationResult struct {
+		stop string
+		err  error
+	}
+	finished := make(chan preparationResult, 1)
+	go func() {
+		stop, err := handler.prepareHookOutput(requests, changes, &status, hooks)
+		finished <- preparationResult{stop, err}
+	}()
+
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		archives, err := filepath.Glob(filepath.Join(service.Directory, "worker-*.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(archives) != 0 {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("log preparation did not reach the rotation delay")
+		}
+	}
+
+	requests <- svc.ChangeRequest{Cmd: svc.Stop}
+	select {
+	case result := <-finished:
+		if result.stop != "STOP" || result.err != nil || hooks.output != nil {
+			t.Fatalf("preparation returned %+v with output %v, want a clean stop", result, hooks.output)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not cancel the startup rotation delay")
+	}
+}
+
+func TestRotateDuringRestartUsesSharedLogs(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	service := config.Default("restart-rotate-test")
+	service.Directory = t.TempDir()
+	service.StdoutPath = "worker.log"
+	service.RedirectHook = true
+	service.Logging = config.LogRotationSettings{Enabled: true, Online: true}
+	service.Hooks[config.HookRotatePre] = "echo before-rotate"
+	service.Hooks[config.HookRotatePost] = "echo after-rotate"
+	output, err := runtime.OpenOutput(ctx, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := &hookRunner{
+		cfg: service, state: &serviceState{}, serviceStart: time.Now(), output: output,
+		logger: &serviceLogger{fallback: log.New(io.Discard, "", 0)},
+	}
+	handler := &serviceHandler{ctx: ctx}
+	requests := make(chan svc.ChangeRequest, 2)
+	changes := make(chan svc.Status, 1)
+	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop}
+	finished := make(chan string, 1)
+	go func() {
+		defer close(finished)
+		stop, _ := handler.waitForRestartWindow(requests, changes, &status, time.Hour, hooks, false, svc.AcceptStop)
+		finished <- stop
+	}()
+	defer func() {
+		cancel()
+		<-finished
+		hooks.stopRotations()
+		hooks.closeOutput()
+	}()
+
+	requests <- svc.ChangeRequest{Cmd: rotateControl}
+	requests <- svc.ChangeRequest{Cmd: svc.Interrogate}
+	select {
+	case <-changes:
+	case <-ctx.Done():
+		t.Fatal("restart window stopped responding during rotation")
+	}
+	if idle := hooks.pendingOutputHooks(); idle != nil {
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			t.Fatal("rotation did not finish")
+		}
+	}
+	archives, err := filepath.Glob(filepath.Join(service.Directory, "worker-*.log"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("restart rotation archives = %q, %v, want one archive", archives, err)
+	}
+	for path, line := range map[string]string{archives[0]: "before-rotate", filepath.Join(service.Directory, service.StdoutPath): "after-rotate"} {
+		if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), line) {
+			t.Errorf("log %s = %q, %v, want %q", path, data, err, line)
+		}
+	}
+}
+
 func TestRedirectedHookOutput(t *testing.T) {
 	t.Parallel()
 
@@ -126,9 +245,11 @@ func TestRedirectedHookOutput(t *testing.T) {
 		state:        &serviceState{},
 		logger:       &serviceLogger{fallback: log.New(io.Discard, "", 0)},
 	}
-	if err := hooks.prepareOutput(); err != nil {
+	output, err := runtime.OpenOutput(t.Context(), service)
+	if err != nil {
 		t.Fatal(err)
 	}
+	hooks.output = output
 	t.Cleanup(hooks.closeOutput)
 	if code, err := hooks.RunSync(config.HookStartPre, "START", nil); err != nil || code != 0 {
 		t.Fatalf("Start/Pre returned %d, %v", code, err)
@@ -150,7 +271,7 @@ func TestRedirectedHookOutput(t *testing.T) {
 	if code, err := hooks.RunSync(config.HookRotatePre, "ROTATE", nil); err != nil || code != 0 {
 		t.Fatalf("Rotate/Pre returned %d, %v", code, err)
 	}
-	if err := process.Rotate(); err != nil {
+	if err := process.Rotate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	hooks.RunAsync(config.HookRotatePost, "ROTATE", nil)

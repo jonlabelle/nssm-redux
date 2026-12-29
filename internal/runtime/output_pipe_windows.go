@@ -15,18 +15,25 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const outputIdleTimeout = 2 * time.Second
+const (
+	outputIdleTimeout = 2 * time.Second
+	outputDrainBudget = 5 * time.Second
+)
+
+var errOutputDrainBudget = errors.New("post-exit output drain exceeded its time budget")
 
 // OutputCapture contains the readers for one command's piped output.
 type OutputCapture struct {
 	pipes          []*outputPipe
 	finishRotation chan struct{}
+	drainOnce      sync.Once
+	drainErr       error
 }
 
 type outputPipe struct {
 	reader *os.File
 	writer *os.File
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	done   chan struct{}
 	err    error
 
@@ -40,7 +47,7 @@ func (c *OutputCapture) addPipe(ctx context.Context, sink *logSink) (*os.File, e
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	pipe := &outputPipe{reader: reader, writer: writer, cancel: cancel, done: make(chan struct{})}
 	c.pipes = append(c.pipes, pipe)
 	go pipe.copyOutput(ctx, sink, c.finishRotation)
@@ -83,16 +90,32 @@ func (c *OutputCapture) closeWriters() error {
 	return err
 }
 
-// Drain flushes pending output after the command exits and limits idle reads
-// from pipes that descendants still hold open.
+// Drain flushes pending output after the command exits. It bounds idle reads
+// and the total time spent accepting output from surviving descendants.
 func (c *OutputCapture) Drain() error {
 	if c == nil {
 		return nil
 	}
+	c.drainOnce.Do(func() {
+		if c.finishRotation != nil {
+			close(c.finishRotation)
+		}
+		c.drainErr = c.drain()
+	})
+	return c.drainErr
+}
+
+func (c *OutputCapture) drain() error {
+	if len(c.pipes) == 0 {
+		return nil
+	}
+	timer := time.AfterFunc(outputDrainBudget, func() { c.abort(errOutputDrainBudget) })
+	defer timer.Stop()
+
 	var err error
 	for _, pipe := range c.pipes {
 		if deadlineErr := pipe.resetIdleDeadline(true); deadlineErr != nil {
-			pipe.cancel()
+			pipe.cancel(deadlineErr)
 			err = joinRuntimeError(err, deadlineErr)
 		}
 	}
@@ -103,10 +126,10 @@ func (c *OutputCapture) Drain() error {
 	return err
 }
 
-func (c *OutputCapture) abort() {
+func (c *OutputCapture) abort(cause error) {
 	if c != nil {
 		for _, pipe := range c.pipes {
-			pipe.cancel()
+			pipe.cancel(cause)
 		}
 	}
 }
@@ -132,13 +155,18 @@ func (p *outputPipe) closeReader() {
 
 func (p *outputPipe) copyOutput(ctx context.Context, sink *logSink, finishRotation <-chan struct{}) {
 	defer close(p.done)
-	defer p.cancel()
+	defer p.cancel(nil)
 	defer p.closeReader()
 	stop := context.AfterFunc(ctx, p.closeReader)
 	defer stop()
 
+	sink.recordError(sink.prepare(ctx, finishRotation))
 	buffer := make([]byte, 32*1024)
 	for {
+		if cause := context.Cause(ctx); cause != nil {
+			p.err = cause
+			return
+		}
 		// A slow write or rollover must not consume the next read's idle budget.
 		if err := p.resetIdleDeadline(false); err != nil {
 			p.err = err
@@ -147,13 +175,16 @@ func (p *outputPipe) copyOutput(ctx context.Context, sink *logSink, finishRotati
 		n, err := p.reader.Read(buffer)
 		if n > 0 {
 			if writeErr := sink.writeOutput(ctx, finishRotation, buffer[:n]); writeErr != nil {
-				p.err = writeErr
+				p.err = context.Cause(ctx)
+				if p.err == nil {
+					p.err = writeErr
+				}
 				return
 			}
 		}
 		if err != nil {
-			if ctx.Err() != nil {
-				p.err = ctx.Err()
+			if cause := context.Cause(ctx); cause != nil {
+				p.err = cause
 			} else if !errors.Is(err, io.EOF) {
 				p.err = fmt.Errorf("read output for %s: %w", sink.path, err)
 			}

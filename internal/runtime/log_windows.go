@@ -34,22 +34,31 @@ type logSink struct {
 	file         *os.File
 	lineStart    bool
 	size         uint64
+	prepareOnce  sync.Once
+	prepareErr   error
 
 	errMu sync.Mutex
 	err   error
 }
 
 // OpenOutput prepares log files before the first hook runs.
-func OpenOutput(service config.Service) (*Output, error) {
+func OpenOutput(ctx context.Context, service config.Service) (*Output, error) {
 	service.Normalize()
 	dir, err := expandWindowsString(service.Directory)
 	if err != nil {
 		return nil, fmt.Errorf("expand startup directory: %w", err)
 	}
-	return openOutput(service, dir)
+	output, err := configureOutput(service, dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := output.prepare(ctx); err != nil {
+		return nil, joinRuntimeError(err, output.Close())
+	}
+	return output, nil
 }
 
-func openOutput(service config.Service, dir string) (*Output, error) {
+func configureOutput(service config.Service, dir string) (*Output, error) {
 	stdout, err := resolveIOPath(dir, service.StdoutPath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve stdout path: %w", err)
@@ -67,24 +76,29 @@ func openOutput(service config.Service, dir string) (*Output, error) {
 		stopRotation: make(chan struct{}),
 	}
 	if stdout != "" {
-		output.stdout, err = openLogSink(stdout, service.Logging, output.stopRotation)
-		if err != nil {
-			return nil, fmt.Errorf("open stdout path: %w", err)
-		}
+		output.stdout = newLogSink(stdout, service.Logging, output.stopRotation)
 		output.sinks = append(output.sinks, output.stdout)
 	}
 	if stderr != "" {
 		if strings.EqualFold(stderr, stdout) {
 			output.stderr = output.stdout
 		} else {
-			output.stderr, err = openLogSink(stderr, service.Logging, output.stopRotation)
-			if err != nil {
-				return nil, joinRuntimeError(fmt.Errorf("open stderr path: %w", err), output.Close())
-			}
+			output.stderr = newLogSink(stderr, service.Logging, output.stopRotation)
 			output.sinks = append(output.sinks, output.stderr)
 		}
 	}
 	return output, nil
+}
+
+func (o *Output) prepare(ctx context.Context) error {
+	if o != nil {
+		for _, sink := range o.sinks {
+			if err := sink.prepare(ctx, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // StartCommand starts a child or hook using the configured logs. The caller
@@ -163,7 +177,7 @@ func (o *Output) Close() error {
 }
 
 // Rotate rolls over each log with online rotation enabled.
-func (o *Output) Rotate() error {
+func (o *Output) Rotate(ctx context.Context) error {
 	if o == nil || len(o.sinks) == 0 {
 		return fmt.Errorf("rotation is not configured")
 	}
@@ -172,30 +186,56 @@ func (o *Output) Rotate() error {
 	}
 	var err error
 	for _, sink := range o.sinks {
-		sink.access <- struct{}{}
-		err = joinRuntimeError(err, sink.rotate(context.Background(), nil))
+		if prepareErr := sink.prepare(ctx, nil); prepareErr != nil {
+			err = joinRuntimeError(err, prepareErr)
+			continue
+		}
+		select {
+		case sink.access <- struct{}{}:
+		case <-ctx.Done():
+			return joinRuntimeError(err, ctx.Err())
+		}
+		err = joinRuntimeError(err, sink.rotate(ctx, nil))
 		<-sink.access
 	}
 	return err
 }
 
-func openLogSink(path string, rotation config.LogRotationSettings, stopRotation <-chan struct{}) (*logSink, error) {
-	if err := rotateExistingFile(path, rotation); err != nil {
-		return nil, err
-	}
-	file, size, err := openLogFile(path)
-	if err != nil {
-		return nil, err
-	}
+func newLogSink(path string, rotation config.LogRotationSettings, stopRotation <-chan struct{}) *logSink {
 	return &logSink{
 		path:         path,
 		rotation:     rotation,
 		stopRotation: stopRotation,
 		access:       make(chan struct{}, 1),
-		file:         file,
-		size:         size,
 		lineStart:    true,
-	}, nil
+	}
+}
+
+func (s *logSink) prepare(ctx context.Context, finishRotation <-chan struct{}) error {
+	s.prepareOnce.Do(func() {
+		if err := ctx.Err(); err != nil {
+			s.prepareErr = err
+			return
+		}
+		if err := s.rotateExisting(ctx, finishRotation); err != nil {
+			s.prepareErr = fmt.Errorf("rotate existing log %s: %w", s.path, err)
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			s.prepareErr = err
+			return
+		}
+		s.access <- struct{}{}
+		defer func() { <-s.access }()
+		file, size, err := openLogFile(s.path)
+		if err != nil {
+			s.prepareErr = fmt.Errorf("open log %s: %w", s.path, err)
+			return
+		}
+		s.file = file
+		s.size = size
+	})
+	return s.prepareErr
 }
 
 func (s *logSink) canRotateOnline() bool {
@@ -266,6 +306,9 @@ func (s *logSink) write(data []byte) error {
 
 // rotate replaces the active log file while holding the sink lock.
 func (s *logSink) rotate(ctx context.Context, finishRotation <-chan struct{}) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.file == nil {
 		return fmt.Errorf("log file is not open")
 	}
@@ -283,16 +326,7 @@ func (s *logSink) rotate(ctx context.Context, finishRotation <-chan struct{}) er
 		}
 		return fmt.Errorf("rotate %s: %w", s.path, err)
 	}
-	if s.rotation.RotateDelay > 0 {
-		timer := time.NewTimer(s.rotation.RotateDelay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-		case <-finishRotation:
-		case <-s.stopRotation:
-		}
-	}
+	s.waitForRotation(ctx, finishRotation)
 
 	file, size, err := openLogFile(s.path)
 	if err != nil {
@@ -334,7 +368,9 @@ func (s *logSink) close() error {
 	return err
 }
 
-func rotateExistingFile(path string, rotation config.LogRotationSettings) error {
+func (s *logSink) rotateExisting(ctx context.Context, finishRotation <-chan struct{}) error {
+	path := s.path
+	rotation := s.rotation
 	if !rotation.Enabled {
 		return nil
 	}
@@ -355,10 +391,22 @@ func rotateExistingFile(path string, rotation config.LogRotationSettings) error 
 	if err := os.Rename(path, rotated); err != nil {
 		return err
 	}
-	if rotation.RotateDelay > 0 {
-		time.Sleep(rotation.RotateDelay)
+	s.waitForRotation(ctx, finishRotation)
+	return ctx.Err()
+}
+
+func (s *logSink) waitForRotation(ctx context.Context, finishRotation <-chan struct{}) {
+	if s.rotation.RotateDelay <= 0 {
+		return
 	}
-	return nil
+	timer := time.NewTimer(s.rotation.RotateDelay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	case <-finishRotation:
+	case <-s.stopRotation:
+	}
 }
 
 func rotatedFilename(path string, now time.Time) string {

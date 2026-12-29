@@ -22,6 +22,7 @@ const (
 	rotateControl          = svc.Cmd(128)
 	powerStatusChangeEvent = 0x000A
 	powerResumeAutoEvent   = 0x0012
+	hookWaitHint           = hookTimeout + 5*time.Second
 )
 
 // Run starts the SCM-facing service host.
@@ -81,6 +82,11 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 		return false, 0
 	}
 
+	if hooks.output != nil {
+		status.CheckPoint++
+		status.WaitHint = waitHintFor(hookWaitHint)
+		changes <- status
+	}
 	state.startRequestedCount++
 	if exitCode, err := hooks.RunSync(config.HookStartPre, "START", nil); err != nil {
 		logger.Errorf("start pre-hook failed: %v", err)
@@ -213,17 +219,19 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 }
 
 func finishService(requests <-chan svc.ChangeRequest, changes chan<- svc.Status, hooks *hookRunner, process *runtime.Process, trigger string) {
-	const hookWaitHint = hookTimeout + 5*time.Second
 	status := svc.Status{State: svc.StopPending, CheckPoint: 1, WaitHint: waitHintFor(hookWaitHint)}
 	changes <- status
 	hooks.stopRotations()
 
-	progress := make(chan time.Duration, 2)
+	progress := make(chan time.Duration, 3)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if trigger != "" {
+		if trigger != "" && hooks.output == nil {
 			hooks.prepareStopOutput()
+			if hooks.output != nil {
+				progress <- hookWaitHint
+			}
 		}
 		hooks.output.SkipRotationDelay()
 		if trigger != "" {
@@ -235,7 +243,8 @@ func finishService(requests <-chan svc.ChangeRequest, changes chan<- svc.Status,
 			}
 		}
 		if process != nil {
-			progress <- hooks.cfg.StopWaitHint() + 5*time.Second
+			// Include the pipe drain and closing two child-owned log files.
+			progress <- hooks.cfg.StopWaitHint() + 15*time.Second
 			detached, err := process.Stop()
 			if err != nil {
 				hooks.logger.Warnf("stop managed process: %v", err)

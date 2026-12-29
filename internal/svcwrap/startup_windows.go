@@ -4,7 +4,6 @@ package svcwrap
 
 import (
 	"context"
-	"time"
 
 	"github.com/jonlabelle/nssm-redux/internal/runtime"
 	"golang.org/x/sys/windows/svc"
@@ -18,7 +17,7 @@ func (h *serviceHandler) prepareHookOutput(requests <-chan svc.ChangeRequest, ch
 	hooks.closeOutput()
 	if status.State == svc.StartPending {
 		// Opening the two streams may rotate each one before the startup hook runs.
-		wait := hookTimeout + 5*time.Second
+		wait := hookWaitHint
 		if cfg.Logging.Enabled {
 			wait += 2 * cfg.Logging.RotateDelay
 		}

@@ -268,22 +268,31 @@ func openService(name string) (*mgr.Mgr, *mgr.Service, mgr.Config, error) {
 }
 
 func waitForState(serviceHandle *mgr.Service, want svc.State) error {
+	// mgr.Service.Query omits CheckPoint and WaitHint.
+	return pollServiceState(want, func(status *windows.SERVICE_STATUS) error {
+		return windows.QueryServiceStatus(serviceHandle.Handle, status)
+	})
+}
+
+func pollServiceState(want svc.State, query func(*windows.SERVICE_STATUS) error) error {
 	const defaultWait = 30 * time.Second
 	deadline := time.Now().Add(defaultWait)
 	var checkpoint uint32
 	for time.Now().Before(deadline) {
-		status, err := serviceHandle.Query()
-		if err != nil {
+		var status windows.SERVICE_STATUS
+		if err := query(&status); err != nil {
 			return err
 		}
-		if status.State == want {
+		state := svc.State(status.CurrentState)
+		if state == want {
 			return nil
 		}
-		if want == svc.Running && status.State == svc.Stopped {
+		if want == svc.Running && state == svc.Stopped {
 			return fmt.Errorf("service stopped during startup (Windows exit code %d, service exit code %d)",
 				status.Win32ExitCode, status.ServiceSpecificExitCode)
 		}
-		if want == svc.Running && status.State == svc.StartPending && status.CheckPoint > checkpoint {
+		pending := (want == svc.Running && state == svc.StartPending) || (want == svc.Stopped && state == svc.StopPending)
+		if pending && status.CheckPoint > checkpoint {
 			checkpoint = status.CheckPoint
 			deadline = time.Now().Add(max(defaultWait, time.Duration(status.WaitHint)*time.Millisecond))
 		}

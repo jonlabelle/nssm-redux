@@ -8,8 +8,66 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
 )
+
+func TestServiceWaitFollowsPendingCheckpoints(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		pending svc.State
+		want    svc.State
+	}{
+		{"start", svc.StartPending, svc.Running},
+		{"stop", svc.StopPending, svc.Stopped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				err := pollServiceState(tc.want, func(status *windows.SERVICE_STATUS) error {
+					status.CurrentState = uint32(tc.pending)
+					status.CheckPoint = 1
+					status.WaitHint = 40000
+					switch elapsed := time.Since(start); {
+					case elapsed >= 65*time.Second:
+						status.CurrentState = uint32(tc.want)
+					case elapsed >= 35*time.Second:
+						status.CheckPoint++
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func TestServiceWaitDoesNotRenewStalledCheckpoint(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := pollServiceState(svc.Stopped, func(status *windows.SERVICE_STATUS) error {
+			status.CurrentState = windows.SERVICE_STOP_PENDING
+			status.CheckPoint = 1
+			status.WaitHint = 40000
+			if time.Since(start) > 45*time.Second {
+				t.Fatal("repeated checkpoint extended the deadline")
+			}
+			return nil
+		})
+		if elapsed := time.Since(start); err == nil || elapsed < 40*time.Second {
+			t.Fatalf("wait returned %v after %s, want timeout after the wait hint", err, elapsed)
+		}
+	})
+}
 
 func TestDependencyLockSerializesServiceNameVariants(t *testing.T) {
 	t.Parallel()

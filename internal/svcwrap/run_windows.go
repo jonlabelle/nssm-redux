@@ -99,41 +99,14 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	hooks.RunAsync(config.HookStartPost, "START", process)
 
 	results := process.Wait()
-	stopDone := make(chan stopOutcome, 1)
 	consecutiveFast := 0
-	stopping := false
-
-	beginStop := func(reason, trigger string) {
-		if stopping {
-			return
-		}
-		stopping = true
-		state.lastControl = trigger
-		if exitCode, err := hooks.RunSync(config.HookStopPre, trigger, process); err != nil {
-			logger.Warnf("stop pre-hook failed: %v", err)
-		} else if exitCode != 0 {
-			logger.Warnf("stop pre-hook exited with code %d", exitCode)
-		}
-		results = nil
-		status = svc.Status{State: svc.StopPending, WaitHint: waitHintFor(cfg.StopWaitHint() + time.Second)}
-		changes <- status
-		if process == nil {
-			stopDone <- stopOutcome{}
-			return
-		}
-		go func(proc *runtime.Process) {
-			detached, err := proc.Stop()
-			stopDone <- stopOutcome{detached: detached, err: err}
-		}(process)
-		if reason != "" {
-			logger.Infof("%s", reason)
-		}
-	}
 
 	for {
 		select {
 		case <-h.ctx.Done():
-			beginStop("service context cancelled", "STOP")
+			logger.Infof("service context cancelled")
+			finishService(requests, changes, hooks, process, "STOP")
+			return false, 0
 
 		case request := <-requests:
 			switch request.Cmd {
@@ -141,7 +114,9 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				changes <- status
 
 			case svc.Stop, svc.Shutdown:
-				beginStop("service stop received", controlName(request.Cmd))
+				logger.Infof("service stop received")
+				finishService(requests, changes, hooks, process, controlName(request.Cmd))
+				return false, 0
 
 			case rotateControl:
 				state.lastControl = controlName(request.Cmd)
@@ -171,15 +146,6 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				}
 			}
 
-		case stop := <-stopDone:
-			if stop.err != nil {
-				logger.Warnf("stop managed process: %v", stop.err)
-			}
-			if stop.detached {
-				logger.Warnf("managed process is still running because AppStopMethodSkip disables terminate")
-			}
-			return false, 0
-
 		case result, ok := <-results:
 			if !ok {
 				return false, 0
@@ -205,6 +171,9 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 
 			case config.ExitActionExit:
 				logger.Infof("managed process exited with code %d; stopping service", result.ExitCode)
+				if hooks.output != nil {
+					finishService(requests, changes, hooks, nil, "")
+				}
 				if result.ExitCode < 0 {
 					return false, 1
 				}
@@ -212,12 +181,14 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 
 			case config.ExitActionRestart:
 				logger.Infof("managed process exited with code %d; restarting after %s", result.ExitCode, decision.Delay.Truncate(time.Millisecond))
-				stop, resetThrottle := h.waitForRestartWindow(requests, changes, &status, decision.Delay, logger, hooks, decision.ConsecutiveFast > 0, nil, accepts)
+				stop, resetThrottle := h.waitForRestartWindow(requests, changes, &status, decision.Delay, hooks, decision.ConsecutiveFast > 0, accepts)
 				if resetThrottle {
 					consecutiveFast = 0
 					state.throttleCount = 0
 				}
-				if stop {
+				if stop != "" {
+					logger.Infof("service stop received before child restart")
+					finishService(requests, changes, hooks, nil, stop)
 					return false, 0
 				}
 
@@ -235,6 +206,10 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				} else if exitCode != 0 {
 					logger.Warnf("start pre-hook exited with code %d", exitCode)
 				}
+				if stop, _ := h.waitForRestartWindow(requests, changes, &status, 0, hooks, false, accepts); stop != "" {
+					finishService(requests, changes, hooks, nil, stop)
+					return false, 0
+				}
 				process, err = runtime.Start(cfg, logger, hooks.output)
 				if err != nil {
 					logger.Errorf("restart managed process: %v", err)
@@ -251,9 +226,54 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	}
 }
 
-type stopOutcome struct {
-	detached bool
-	err      error
+func finishService(requests <-chan svc.ChangeRequest, changes chan<- svc.Status, hooks *hookRunner, process *runtime.Process, trigger string) {
+	const hookWaitHint = hookTimeout + 5*time.Second
+	status := svc.Status{State: svc.StopPending, CheckPoint: 1, WaitHint: waitHintFor(hookWaitHint)}
+	changes <- status
+
+	progress := make(chan time.Duration, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hooks.output.SkipRotationDelay()
+		if trigger != "" {
+			hooks.state.lastControl = trigger
+			if exitCode, err := hooks.RunSync(config.HookStopPre, trigger, process); err != nil {
+				hooks.logger.Warnf("stop pre-hook failed: %v", err)
+			} else if exitCode != 0 {
+				hooks.logger.Warnf("stop pre-hook exited with code %d", exitCode)
+			}
+		}
+		if process != nil {
+			progress <- hooks.cfg.StopWaitHint() + 5*time.Second
+			detached, err := process.Stop()
+			if err != nil {
+				hooks.logger.Warnf("stop managed process: %v", err)
+			}
+			if detached {
+				hooks.logger.Warnf("managed process is still running because AppStopMethodSkip disables terminate")
+			}
+		}
+		progress <- hookWaitHint
+		hooks.closeOutput()
+	}()
+
+	for {
+		select {
+		case <-done:
+			return
+		case wait := <-progress:
+			status.CheckPoint++
+			status.WaitHint = waitHintFor(wait)
+			changes <- status
+		case request, ok := <-requests:
+			if !ok {
+				requests = nil
+			} else if request.Cmd == svc.Interrogate {
+				changes <- status
+			}
+		}
+	}
 }
 
 func (h *serviceHandler) waitForRestartWindow(
@@ -261,75 +281,72 @@ func (h *serviceHandler) waitForRestartWindow(
 	changes chan<- svc.Status,
 	status *svc.Status,
 	delay time.Duration,
-	logger *serviceLogger,
 	hooks *hookRunner,
 	throttled bool,
-	process *runtime.Process,
 	baseAccepts svc.Accepted,
-) (bool, bool) {
-	if delay <= 0 {
-		return false, false
+) (string, bool) {
+	var restart <-chan time.Time
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		restart = timer.C
+		if throttled {
+			*status = svc.Status{State: svc.Paused, Accepts: baseAccepts | svc.AcceptPauseAndContinue}
+			changes <- *status
+		}
 	}
 
-	waitHint := uint32(delay.Milliseconds() + 1000)
-	if delay > time.Duration(math.MaxUint32)*time.Millisecond {
-		waitHint = math.MaxUint32
-	}
-	state := svc.StartPending
-	accepts := baseAccepts
-	if throttled {
-		state = svc.Paused
-		accepts |= svc.AcceptPauseAndContinue
-	}
-	*status = svc.Status{State: state, Accepts: accepts, WaitHint: waitHint}
-	changes <- *status
-
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-
+	resetThrottle := false
 	for {
-		select {
-		case <-h.ctx.Done():
-			if exitCode, err := hooks.RunSync(config.HookStopPre, "STOP", process); err != nil {
-				logger.Warnf("stop pre-hook failed: %v", err)
-			} else if exitCode != 0 {
-				logger.Warnf("stop pre-hook exited with code %d", exitCode)
+		idle := hooks.pendingOutputHooks()
+		var request svc.ChangeRequest
+		var ok bool
+		if restart == nil && idle == nil {
+			// Give queued controls a chance to run before launching another child.
+			select {
+			case <-h.ctx.Done():
+				return "STOP", resetThrottle
+			case request, ok = <-requests:
+			default:
+				return "", resetThrottle
 			}
-			return true, false
-		case request := <-requests:
-			switch request.Cmd {
-			case svc.Interrogate:
-				changes <- *status
-			case svc.Continue:
-				if throttled {
-					hooks.state.lastControl = controlName(request.Cmd)
-					logger.Infof("service continue received during restart delay")
-					*status = svc.Status{State: svc.ContinuePending, Accepts: baseAccepts, WaitHint: waitHintFor(2 * time.Second)}
-					changes <- *status
-					return false, true
-				}
-			case svc.Pause:
-				changes <- *status
-			case svc.Stop, svc.Shutdown:
-				logger.Infof("service stop received during restart delay")
-				hooks.state.lastControl = controlName(request.Cmd)
-				if exitCode, err := hooks.RunSync(config.HookStopPre, hooks.state.lastControl, process); err != nil {
-					logger.Warnf("stop pre-hook failed: %v", err)
-				} else if exitCode != 0 {
-					logger.Warnf("stop pre-hook exited with code %d", exitCode)
-				}
-				return true, false
-			case svc.PowerEvent:
-				hooks.state.lastControl = controlName(request.Cmd)
-				switch request.EventType {
-				case powerResumeAutoEvent:
-					hooks.RunAsync(config.HookPowerResume, hooks.state.lastControl, process)
-				case powerStatusChangeEvent:
-					hooks.RunAsync(config.HookPowerChange, hooks.state.lastControl, process)
-				}
+		} else {
+			select {
+			case <-h.ctx.Done():
+				return "STOP", resetThrottle
+			case request, ok = <-requests:
+			case <-restart:
+				restart = nil
+				continue
+			case <-idle:
+				continue
 			}
-		case <-timer.C:
-			return false, false
+		}
+		if !ok {
+			return "STOP", resetThrottle
+		}
+		switch request.Cmd {
+		case svc.Interrogate, svc.Pause:
+			changes <- *status
+		case svc.Continue:
+			if throttled && restart != nil {
+				hooks.state.lastControl = controlName(request.Cmd)
+				hooks.logger.Infof("service continue received during restart delay")
+				*status = svc.Status{State: svc.Running, Accepts: baseAccepts}
+				changes <- *status
+				restart = nil
+				resetThrottle = true
+			}
+		case svc.Stop, svc.Shutdown:
+			return controlName(request.Cmd), resetThrottle
+		case svc.PowerEvent:
+			hooks.state.lastControl = controlName(request.Cmd)
+			switch request.EventType {
+			case powerResumeAutoEvent:
+				hooks.RunAsync(config.HookPowerResume, hooks.state.lastControl, nil)
+			case powerStatusChangeEvent:
+				hooks.RunAsync(config.HookPowerChange, hooks.state.lastControl, nil)
+			}
 		}
 	}
 }

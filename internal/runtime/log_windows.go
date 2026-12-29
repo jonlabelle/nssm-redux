@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,28 +16,27 @@ import (
 	"github.com/jonlabelle/nssm-redux/internal/config"
 )
 
-const outputDrainTimeout = 2 * time.Second
-
 // Output owns the redirected logs for a managed process and its hooks.
 type Output struct {
-	stdout    *logSink
-	stderr    *logSink
-	sinks     []*logSink
-	drainOnce sync.Once
+	stdout           *logSink
+	stderr           *logSink
+	sinks            []*logSink
+	piped            bool
+	stopRotation     chan struct{}
+	stopRotationOnce sync.Once
 }
 
 type logSink struct {
-	path       string
-	rotation   config.LogRotationSettings
-	reader     *os.File
-	pipeWriter *os.File
-	drained    chan struct{}
+	path         string
+	rotation     config.LogRotationSettings
+	stopRotation <-chan struct{}
+	access       chan struct{}
+	file         *os.File
+	lineStart    bool
+	size         uint64
 
-	mu        sync.Mutex
-	file      *os.File
-	lineStart bool
-	size      uint64
-	err       error
+	errMu sync.Mutex
+	err   error
 }
 
 // OpenOutput prepares log files before the first hook runs.
@@ -64,10 +62,12 @@ func openOutput(service config.Service, dir string) (*Output, error) {
 		return nil, nil
 	}
 
-	output := &Output{}
-	piped := service.RedirectHook || service.Logging.TimestampLog || (service.Logging.Enabled && service.Logging.Online)
+	output := &Output{
+		piped:        service.Logging.TimestampLog || (service.Logging.Enabled && service.Logging.Online),
+		stopRotation: make(chan struct{}),
+	}
 	if stdout != "" {
-		output.stdout, err = openLogSink(stdout, service.Logging, piped)
+		output.stdout, err = openLogSink(stdout, service.Logging, output.stopRotation)
 		if err != nil {
 			return nil, fmt.Errorf("open stdout path: %w", err)
 		}
@@ -77,7 +77,7 @@ func openOutput(service config.Service, dir string) (*Output, error) {
 		if strings.EqualFold(stderr, stdout) {
 			output.stderr = output.stdout
 		} else {
-			output.stderr, err = openLogSink(stderr, service.Logging, piped)
+			output.stderr, err = openLogSink(stderr, service.Logging, output.stopRotation)
 			if err != nil {
 				return nil, joinRuntimeError(fmt.Errorf("open stderr path: %w", err), output.Close())
 			}
@@ -87,81 +87,77 @@ func openOutput(service config.Service, dir string) (*Output, error) {
 	return output, nil
 }
 
-// AttachHook directs the configured hook streams to the same sinks as the child.
-func (o *Output) AttachHook(cmd *exec.Cmd) {
+// StartCommand starts a child or hook using the configured logs. The caller
+// waits for the command and drains its capture independently.
+func (o *Output) StartCommand(ctx context.Context, cmd *exec.Cmd) (*OutputCapture, error) {
 	if o == nil {
-		return
+		return nil, cmd.Start()
+	}
+	capture := &OutputCapture{finishRotation: make(chan struct{})}
+	writer := func(sink *logSink) (*os.File, error) {
+		if o.piped {
+			return capture.addPipe(ctx, sink)
+		}
+		return sink.file, nil
 	}
 	if o.stdout != nil {
-		cmd.Stdout = o.stdout
+		stdout, err := writer(o.stdout)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Stdout = stdout
 	}
 	if o.stderr != nil {
-		cmd.Stderr = o.stderr
+		if o.stderr == o.stdout {
+			cmd.Stderr = cmd.Stdout
+		} else {
+			stderr, err := writer(o.stderr)
+			if err != nil {
+				err = joinRuntimeError(err, capture.closeWriters())
+				return nil, joinRuntimeError(err, capture.Drain())
+			}
+			cmd.Stderr = stderr
+		}
 	}
-	cmd.WaitDelay = outputDrainTimeout
+
+	startErr := cmd.Start()
+	if err := capture.closeWriters(); err != nil {
+		// Surface a parent-side close error with the rest of the log diagnostics.
+		o.sinks[0].recordError(err)
+	}
+	if startErr != nil {
+		return nil, joinRuntimeError(startErr, capture.Drain())
+	}
+	return capture, nil
 }
 
-func (o *Output) attachProcess(cmd *exec.Cmd) {
-	if o == nil {
-		return
-	}
-	if o.stdout != nil {
-		cmd.Stdout = o.stdout.processWriter()
-	}
-	if o.stderr != nil {
-		cmd.Stderr = o.stderr.processWriter()
+// SkipRotationDelay lets a pending reopen finish when draining output.
+func (o *Output) SkipRotationDelay() {
+	if o != nil {
+		o.stopRotationOnce.Do(func() { close(o.stopRotation) })
 	}
 }
 
-func (o *Output) releaseProcessHandles() error {
+func (o *Output) takeErrors() error {
 	if o == nil {
 		return nil
 	}
 	var err error
 	for _, sink := range o.sinks {
-		if sink.reader == nil {
-			err = joinRuntimeError(err, sink.close())
-		} else if sink.pipeWriter != nil {
-			err = joinRuntimeError(err, sink.pipeWriter.Close())
-			sink.pipeWriter = nil
-		}
+		err = joinRuntimeError(err, sink.takeError())
 	}
 	return err
 }
 
-func (o *Output) drain() {
-	if o == nil {
-		return
-	}
-	o.drainOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), outputDrainTimeout)
-		defer cancel()
-		for _, sink := range o.sinks {
-			if sink.drained == nil {
-				continue
-			}
-			select {
-			case <-sink.drained:
-			case <-ctx.Done():
-				// A descendant may have inherited the pipe after the managed process exited.
-				_ = sink.reader.Close()
-				<-sink.drained
-			}
-		}
-	})
-}
-
-// Close drains redirected child output and closes each log file.
+// Close closes the logs after commands have finished writing to them.
 func (o *Output) Close() error {
 	if o == nil {
 		return nil
 	}
-	err := o.releaseProcessHandles()
-	o.drain()
+	o.SkipRotationDelay()
+	var err error
 	for _, sink := range o.sinks {
-		if sink.reader != nil {
-			err = joinRuntimeError(err, sink.close())
-		}
+		err = joinRuntimeError(err, sink.close())
 	}
 	return err
 }
@@ -176,14 +172,14 @@ func (o *Output) Rotate() error {
 	}
 	var err error
 	for _, sink := range o.sinks {
-		sink.mu.Lock()
-		err = joinRuntimeError(err, sink.rotate())
-		sink.mu.Unlock()
+		sink.access <- struct{}{}
+		err = joinRuntimeError(err, sink.rotate(context.Background(), nil))
+		<-sink.access
 	}
 	return err
 }
 
-func openLogSink(path string, rotation config.LogRotationSettings, piped bool) (*logSink, error) {
+func openLogSink(path string, rotation config.LogRotationSettings, stopRotation <-chan struct{}) (*logSink, error) {
 	if err := rotateExistingFile(path, rotation); err != nil {
 		return nil, err
 	}
@@ -191,56 +187,39 @@ func openLogSink(path string, rotation config.LogRotationSettings, piped bool) (
 	if err != nil {
 		return nil, err
 	}
-	sink := &logSink{path: path, rotation: rotation, file: file, size: size, lineStart: true}
-	if !piped {
-		return sink, nil
-	}
-	sink.reader, sink.pipeWriter, err = os.Pipe()
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	sink.drained = make(chan struct{})
-	go sink.copyOutput()
-	return sink, nil
-}
-
-func (s *logSink) processWriter() *os.File {
-	if s.pipeWriter != nil {
-		return s.pipeWriter
-	}
-	return s.file
+	return &logSink{
+		path:         path,
+		rotation:     rotation,
+		stopRotation: stopRotation,
+		access:       make(chan struct{}, 1),
+		file:         file,
+		size:         size,
+		lineStart:    true,
+	}, nil
 }
 
 func (s *logSink) canRotateOnline() bool {
 	return s.rotation.Enabled && s.rotation.Online
 }
 
-func (s *logSink) copyOutput() {
-	defer close(s.drained)
-	defer func() { _ = s.reader.Close() }()
-	if _, err := io.Copy(s, s.reader); err != nil {
-		s.mu.Lock()
-		if s.err == nil {
-			s.err = err
-		}
-		s.mu.Unlock()
+func (s *logSink) writeOutput(ctx context.Context, finishRotation <-chan struct{}, data []byte) error {
+	select {
+	case s.access <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-}
-
-func (s *logSink) Write(data []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer func() { <-s.access }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	err := s.write(data)
 	if s.file != nil && s.canRotateOnline() && s.rotation.SizeBytes > 0 && s.size >= s.rotation.SizeBytes {
-		err = joinRuntimeError(err, s.rotate())
+		err = joinRuntimeError(err, s.rotate(ctx, finishRotation))
 	}
-	if s.err == nil {
-		s.err = err
-	}
-	// Keep draining the pipes after a log error so the writing process can continue.
-	return len(data), nil
+	s.recordError(err)
+	// Keep reading after a log error so the writing process can continue.
+	return nil
 }
 
 // write records data while holding the sink lock.
@@ -286,7 +265,7 @@ func (s *logSink) write(data []byte) error {
 }
 
 // rotate replaces the active log file while holding the sink lock.
-func (s *logSink) rotate() error {
+func (s *logSink) rotate(ctx context.Context, finishRotation <-chan struct{}) error {
 	if s.file == nil {
 		return fmt.Errorf("log file is not open")
 	}
@@ -305,7 +284,14 @@ func (s *logSink) rotate() error {
 		return fmt.Errorf("rotate %s: %w", s.path, err)
 	}
 	if s.rotation.RotateDelay > 0 {
-		time.Sleep(s.rotation.RotateDelay)
+		timer := time.NewTimer(s.rotation.RotateDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+		case <-finishRotation:
+		case <-s.stopRotation:
+		}
 	}
 
 	file, size, err := openLogFile(s.path)
@@ -318,10 +304,29 @@ func (s *logSink) rotate() error {
 	return nil
 }
 
-func (s *logSink) close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *logSink) recordError(err error) {
+	if err == nil {
+		return
+	}
+	s.errMu.Lock()
+	defer s.errMu.Unlock()
+	if s.err == nil {
+		s.err = fmt.Errorf("log %s: %w", s.path, err)
+	}
+}
+
+func (s *logSink) takeError() error {
+	s.errMu.Lock()
+	defer s.errMu.Unlock()
 	err := s.err
+	s.err = nil
+	return err
+}
+
+func (s *logSink) close() error {
+	s.access <- struct{}{}
+	defer func() { <-s.access }()
+	err := s.takeError()
 	if s.file != nil {
 		err = joinRuntimeError(err, s.file.Close())
 		s.file = nil

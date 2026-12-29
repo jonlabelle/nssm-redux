@@ -29,7 +29,10 @@ type hookRunner struct {
 	state        *serviceState
 	logger       *serviceLogger
 	output       *runtime.Output
-	outputHooks  sync.WaitGroup
+
+	outputMu    sync.Mutex
+	outputHooks int
+	outputIdle  chan struct{}
 }
 
 type serviceState struct {
@@ -43,34 +46,55 @@ type serviceState struct {
 }
 
 func (h *hookRunner) RunSync(hook config.Hook, trigger string, process *runtime.Process) (int, error) {
-	cmd, cancel := h.command(hook, trigger, process)
+	cmd, ctx, cancel := h.command(hook, trigger, process)
 	if cmd == nil {
 		return 0, nil
 	}
 	defer cancel()
-	return runHook(hook, cmd)
+	return h.runHook(ctx, hook, cmd, h.output)
 }
 
 func (h *hookRunner) RunAsync(hook config.Hook, trigger string, process *runtime.Process) {
-	cmd, cancel := h.command(hook, trigger, process)
+	cmd, ctx, cancel := h.command(hook, trigger, process)
 	if cmd == nil {
 		return
 	}
-	redirected := h.output != nil
-	if redirected {
-		h.outputHooks.Add(1)
+	output := h.output
+	if output != nil {
+		h.outputMu.Lock()
+		if h.outputHooks == 0 {
+			h.outputIdle = make(chan struct{})
+		}
+		h.outputHooks++
+		h.outputMu.Unlock()
 	}
 	go func() {
-		if redirected {
-			defer h.outputHooks.Done()
+		if output != nil {
+			defer h.finishOutputHook()
 		}
 		defer cancel()
-		if exitCode, err := runHook(hook, cmd); err != nil {
+		if exitCode, err := h.runHook(ctx, hook, cmd, output); err != nil {
 			h.logger.Warnf("hook %s failed: %v", hook, err)
 		} else if exitCode != 0 {
 			h.logger.Warnf("hook %s exited with code %d", hook, exitCode)
 		}
 	}()
+}
+
+func (h *hookRunner) finishOutputHook() {
+	h.outputMu.Lock()
+	defer h.outputMu.Unlock()
+	h.outputHooks--
+	if h.outputHooks == 0 {
+		close(h.outputIdle)
+		h.outputIdle = nil
+	}
+}
+
+func (h *hookRunner) pendingOutputHooks() <-chan struct{} {
+	h.outputMu.Lock()
+	defer h.outputMu.Unlock()
+	return h.outputIdle
 }
 
 func (h *hookRunner) prepareOutput() error {
@@ -90,17 +114,19 @@ func (h *hookRunner) closeOutput() {
 	if h.output == nil {
 		return
 	}
-	h.outputHooks.Wait()
+	if idle := h.pendingOutputHooks(); idle != nil {
+		<-idle
+	}
 	if err := h.output.Close(); err != nil {
 		h.logger.Warnf("close redirected logs: %v", err)
 	}
 	h.output = nil
 }
 
-func (h *hookRunner) command(hook config.Hook, trigger string, process *runtime.Process) (*exec.Cmd, context.CancelFunc) {
+func (h *hookRunner) command(hook config.Hook, trigger string, process *runtime.Process) (*exec.Cmd, context.Context, context.CancelFunc) {
 	command := h.cfg.Hooks[hook]
 	if strings.TrimSpace(command) == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
@@ -111,20 +137,24 @@ func (h *hookRunner) command(hook config.Hook, trigger string, process *runtime.
 		support.MergeEnvironment(os.Environ(), h.cfg.Environment, h.cfg.EnvironmentExtra),
 		h.hookEnv(hook, trigger, process)...,
 	)
-	h.output.AttachHook(cmd)
-	return cmd, cancel
+	return cmd, ctx, cancel
 }
 
-func runHook(hook config.Hook, cmd *exec.Cmd) (int, error) {
-	if err := cmd.Start(); err != nil {
+func (h *hookRunner) runHook(ctx context.Context, hook config.Hook, cmd *exec.Cmd, output *runtime.Output) (int, error) {
+	capture, err := output.StartCommand(ctx, cmd)
+	if err != nil {
 		return 0, fmt.Errorf("start hook %s: %w", hook, err)
 	}
 
-	if err := cmd.Wait(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
+	waitErr := cmd.Wait()
+	if err := capture.Drain(); err != nil {
+		h.logger.Warnf("hook %s output may be incomplete: %v", hook, err)
+	}
+	if waitErr != nil {
+		if exitErr, ok := waitErr.(*exec.ExitError); ok {
 			return exitErr.ExitCode(), nil
 		}
-		return 0, fmt.Errorf("wait for hook %s: %w", hook, err)
+		return 0, fmt.Errorf("wait for hook %s: %w", hook, waitErr)
 	}
 	return 0, nil
 }

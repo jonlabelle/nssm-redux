@@ -3,7 +3,10 @@
 package scm
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"runtime"
+	"strings"
 	"unsafe"
 
 	"github.com/jonlabelle/nssm-redux/internal/config"
@@ -13,6 +16,12 @@ import (
 
 // SetDependencies updates the requested dependency list for a managed service.
 func SetDependencies(name string, setting config.Setting, values []string, reset bool) error {
+	unlock, err := lockDependencies(name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	manager, serviceHandle, scmConfig, err := openService(name)
 	if err != nil {
 		return err
@@ -42,6 +51,43 @@ func SetDependencies(name string, setting config.Setting, values []string, reset
 		return fmt.Errorf("update %s: %w", setting, err)
 	}
 	return nil
+}
+
+func lockDependencies(serviceName string) (func(), error) {
+	// SCM service names are case insensitive. Hash the folded name to keep the
+	// kernel object name within the Windows length limit.
+	key := sha256.Sum256([]byte(strings.ToUpper(serviceName)))
+	name, err := windows.UTF16PtrFromString(fmt.Sprintf(`Global\nssmr-dependencies-%x`, key))
+	if err != nil {
+		return nil, err
+	}
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)")
+	if err != nil {
+		return nil, fmt.Errorf("configure service dependency lock: %w", err)
+	}
+	attributes := windows.SecurityAttributes{SecurityDescriptor: descriptor}
+	attributes.Length = uint32(unsafe.Sizeof(attributes))
+	mutex, err := windows.CreateMutexEx(&attributes, name, 0, windows.SYNCHRONIZE|windows.MUTEX_MODIFY_STATE)
+	if err != nil && err != windows.ERROR_ALREADY_EXISTS {
+		return nil, fmt.Errorf("open service dependency lock: %w", err)
+	}
+
+	// Windows requires the thread that acquired the mutex to release it.
+	runtime.LockOSThread()
+	result, err := windows.WaitForSingleObject(mutex, 30_000)
+	if err == nil && (result == windows.WAIT_OBJECT_0 || result == windows.WAIT_ABANDONED) {
+		return func() {
+			_ = windows.ReleaseMutex(mutex)
+			_ = windows.CloseHandle(mutex)
+			runtime.UnlockOSThread()
+		}, nil
+	}
+	runtime.UnlockOSThread()
+	_ = windows.CloseHandle(mutex)
+	if err != nil {
+		return nil, fmt.Errorf("wait for service dependency lock: %w", err)
+	}
+	return nil, fmt.Errorf("timed out waiting for service dependency lock for %q", serviceName)
 }
 
 func encodeDependencies(entries []string) ([]uint16, error) {

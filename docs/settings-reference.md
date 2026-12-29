@@ -93,6 +93,8 @@ Hooks run through `cmd.exe /d /s /c` with a 30-second timeout and inherit the me
 
 With `AppRedirectHook` enabled, the wrapper opens the logs before `Start/Pre` and lets outstanding redirected hooks finish before closing the logs on service exit or reopening them for a child restart.
 
+Timestamps and online rotation use pipes. After a command exits, the wrapper drains buffered output and times out idle pipes that descendants keep open. A hook's output warning leaves its exit code intact. Plain append-only logs use file handles, which a detached child can keep writing to after the service stops.
+
 | Variable                     | Meaning                                                                                                                    |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `NSSM_SERVICE_NAME`          | Managed service name                                                                                                       |

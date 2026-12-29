@@ -3,6 +3,7 @@
 package svcwrap
 
 import (
+	"context"
 	"io"
 	"log"
 	"os"
@@ -14,7 +15,86 @@ import (
 
 	"github.com/jonlabelle/nssm-redux/internal/config"
 	"github.com/jonlabelle/nssm-redux/internal/runtime"
+	"golang.org/x/sys/windows/svc"
 )
+
+func TestSuccessfulHookCanFinishDuringDelayedRotation(t *testing.T) {
+	t.Parallel()
+
+	service := config.Default("hook-delay-test")
+	service.Directory = t.TempDir()
+	service.StdoutPath = "hook.log"
+	service.RedirectHook = true
+	service.Logging = config.LogRotationSettings{Enabled: true, Online: true, SizeBytes: 1, RotateDelay: time.Hour}
+	hooks := &hookRunner{cfg: service, logger: &serviceLogger{fallback: log.New(io.Discard, "", 0)}}
+	if err := hooks.prepareOutput(); err != nil {
+		t.Fatal(err)
+	}
+	defer hooks.closeOutput()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "cmd.exe", "/d", "/c", "echo hook-output")
+	type hookResult struct {
+		code int
+		err  error
+	}
+	result := make(chan hookResult, 1)
+	output := hooks.output
+	go func() {
+		code, err := hooks.runHook(ctx, config.HookStartPre, cmd, output)
+		result <- hookResult{code: code, err: err}
+	}()
+	select {
+	case got := <-result:
+		if got.code != 0 || got.err != nil {
+			t.Fatalf("hook returned %d, %v, want successful completion", got.code, got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("rollover delay blocked hook completion")
+	}
+	archives, err := filepath.Glob(filepath.Join(service.Directory, "hook-*.log"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("hook logs = %q, %v, want one archive", archives, err)
+	}
+	if data, err := os.ReadFile(archives[0]); err != nil || !strings.Contains(string(data), "hook-output") {
+		t.Fatalf("rotated hook log = %q, %v", data, err)
+	}
+}
+
+func TestRestartAcceptsStopWhileRedirectedHooksFinish(t *testing.T) {
+	t.Parallel()
+
+	handler := &serviceHandler{ctx: t.Context()}
+	hooks := &hookRunner{outputHooks: 1, outputIdle: make(chan struct{})}
+	requests := make(chan svc.ChangeRequest, 1)
+	changes := make(chan svc.Status, 1)
+	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop}
+	stopped := make(chan string, 1)
+	go func() {
+		trigger, _ := handler.waitForRestartWindow(requests, changes, &status, 0, hooks, false, svc.AcceptStop)
+		stopped <- trigger
+	}()
+
+	requests <- svc.ChangeRequest{Cmd: svc.Interrogate}
+	select {
+	case got := <-changes:
+		if got.State != svc.Running || got.Accepts&svc.AcceptStop == 0 {
+			t.Fatalf("restart reported status %+v, want running and accepting Stop", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart did not answer Interrogate while a hook was pending")
+	}
+	requests <- svc.ChangeRequest{Cmd: svc.Stop}
+	select {
+	case trigger := <-stopped:
+		if trigger != "STOP" {
+			t.Fatalf("restart returned %q, want STOP", trigger)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart did not honor Stop while a hook was pending")
+	}
+}
 
 func TestRedirectedHookOutput(t *testing.T) {
 	t.Parallel()

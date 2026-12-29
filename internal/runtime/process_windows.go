@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -38,6 +39,7 @@ type Process struct {
 	job        windows.Handle
 	jobMu      sync.Mutex
 	output     *Output
+	capture    *OutputCapture
 	ownsOutput bool
 	service    config.Service
 	started    time.Time
@@ -99,31 +101,33 @@ func Start(service config.Service, logger Logger, output *Output) (*Process, err
 			return nil, err
 		}
 	}
-	output.attachProcess(cmd)
-
-	process := &Process{
-		cmd:        cmd,
-		done:       make(chan Result, 1),
-		output:     output,
-		ownsOutput: ownsOutput,
-		service:    service.Clone(),
-		started:    time.Now(),
-	}
-
-	err = cmd.Start()
-	releaseErr := output.releaseProcessHandles()
+	started := time.Now()
+	capture, err := output.StartCommand(context.Background(), cmd)
 	if err != nil {
-		startErr := joinRuntimeError(fmt.Errorf("start managed process: %w", err), releaseErr)
+		startErr := fmt.Errorf("start managed process: %w", err)
 		if ownsOutput {
 			startErr = joinRuntimeError(startErr, output.Close())
 		}
 		return nil, startErr
 	}
+	if ownsOutput && output != nil && !output.piped {
+		// The child has its own file handles and can keep writing after detach.
+		if err := output.Close(); err != nil && logger != nil {
+			logger.Warnf("release redirected files: %v", err)
+		}
+	}
+	process := &Process{
+		cmd:        cmd,
+		done:       make(chan Result, 1),
+		output:     output,
+		capture:    capture,
+		ownsOutput: ownsOutput,
+		service:    service.Clone(),
+		started:    started,
+	}
+
 	if logger != nil {
 		logger.Infof("started %s for service %s", exe, service.Name)
-		if releaseErr != nil {
-			logger.Warnf("release redirected handles: %v", releaseErr)
-		}
 	}
 
 	job, err := configureManagedProcess(uint32(cmd.Process.Pid), service)
@@ -173,10 +177,14 @@ func (p *Process) wait() {
 		_ = p.terminateJob(uint32(exitCode))
 	}
 	p.closeJob()
+	if p.capture != nil {
+		close(p.capture.finishRotation)
+	}
+	err = joinRuntimeError(err, p.capture.Drain())
 	if p.ownsOutput {
 		err = joinRuntimeError(err, p.output.Close())
 	} else {
-		p.output.drain()
+		err = joinRuntimeError(err, p.output.takeErrors())
 	}
 
 	p.done <- Result{

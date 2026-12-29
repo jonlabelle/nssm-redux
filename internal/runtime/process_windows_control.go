@@ -47,6 +47,7 @@ func (p *Process) Stop() (bool, error) {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return false, nil
 	}
+	p.output.SkipRotationDelay()
 
 	handle, err := windows.OpenProcess(
 		windows.SYNCHRONIZE|windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_TERMINATE,
@@ -119,6 +120,7 @@ func (p *Process) Stop() (bool, error) {
 	}
 
 	if !methods.Has(config.StopMethodTerminate) {
+		p.capture.abort()
 		return true, warnErr
 	}
 

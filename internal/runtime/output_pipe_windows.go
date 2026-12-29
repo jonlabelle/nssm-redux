@@ -1,0 +1,145 @@
+//go:build windows
+
+package runtime
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+const outputIdleTimeout = 2 * time.Second
+
+// OutputCapture contains the readers for one command's piped output.
+type OutputCapture struct {
+	pipes          []*outputPipe
+	finishRotation chan struct{}
+}
+
+type outputPipe struct {
+	reader   *os.File
+	writer   *os.File
+	cancel   context.CancelFunc
+	done     chan struct{}
+	draining atomic.Bool
+	err      error
+}
+
+func (c *OutputCapture) addPipe(ctx context.Context, sink *logSink) (*os.File, error) {
+	reader, writer, err := newOutputPipe()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	pipe := &outputPipe{reader: reader, writer: writer, cancel: cancel, done: make(chan struct{})}
+	c.pipes = append(c.pipes, pipe)
+	go pipe.copyOutput(ctx, sink, c.finishRotation)
+	return writer, nil
+}
+
+func newOutputPipe() (*os.File, *os.File, error) {
+	// An overlapped read handle supports deadlines on the minimum Go version.
+	// The child receives a normal synchronous write handle.
+	name := `\\.\pipe\nssmr-output-` + rand.Text()
+	path, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	handle, err := windows.CreateNamedPipe(path,
+		windows.PIPE_ACCESS_INBOUND|windows.FILE_FLAG_OVERLAPPED|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
+		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_REJECT_REMOTE_CLIENTS,
+		1, 0, 32*1024, 0, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create output pipe: %w", err)
+	}
+	reader := os.NewFile(uintptr(handle), name)
+	if err := reader.SetReadDeadline(time.Time{}); err != nil {
+		_ = reader.Close()
+		return nil, nil, fmt.Errorf("configure output pipe deadlines: %w", err)
+	}
+	writer, err := os.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		_ = reader.Close()
+		return nil, nil, fmt.Errorf("open output pipe writer: %w", err)
+	}
+	return reader, writer, nil
+}
+
+func (c *OutputCapture) closeWriters() error {
+	var err error
+	for _, pipe := range c.pipes {
+		err = joinRuntimeError(err, pipe.writer.Close())
+	}
+	return err
+}
+
+// Drain flushes pending output after the command exits and limits idle reads
+// from pipes that descendants still hold open.
+func (c *OutputCapture) Drain() error {
+	if c == nil {
+		return nil
+	}
+	var err error
+	for _, pipe := range c.pipes {
+		if pipe.draining.CompareAndSwap(false, true) {
+			if deadlineErr := pipe.reader.SetReadDeadline(time.Now().Add(outputIdleTimeout)); deadlineErr != nil && !errors.Is(deadlineErr, os.ErrClosed) {
+				pipe.cancel()
+				err = joinRuntimeError(err, deadlineErr)
+			}
+		}
+	}
+	for _, pipe := range c.pipes {
+		<-pipe.done
+		err = joinRuntimeError(err, pipe.err)
+	}
+	return err
+}
+
+func (c *OutputCapture) abort() {
+	if c != nil {
+		for _, pipe := range c.pipes {
+			pipe.cancel()
+		}
+	}
+}
+
+func (p *outputPipe) copyOutput(ctx context.Context, sink *logSink, finishRotation <-chan struct{}) {
+	defer close(p.done)
+	defer p.cancel()
+	defer func() { _ = p.reader.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = p.reader.Close() })
+	defer stop()
+
+	buffer := make([]byte, 32*1024)
+	for {
+		if p.draining.Load() {
+			// A slow write or rollover must not consume the next read's idle budget.
+			if err := p.reader.SetReadDeadline(time.Now().Add(outputIdleTimeout)); err != nil {
+				p.err = err
+				return
+			}
+		}
+		n, err := p.reader.Read(buffer)
+		if n > 0 {
+			if writeErr := sink.writeOutput(ctx, finishRotation, buffer[:n]); writeErr != nil {
+				p.err = writeErr
+				return
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				p.err = ctx.Err()
+			} else if !errors.Is(err, io.EOF) {
+				p.err = fmt.Errorf("read output for %s: %w", sink.path, err)
+			}
+			return
+		}
+	}
+}

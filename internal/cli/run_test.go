@@ -45,12 +45,15 @@ func TestHelpIncludesStructuredExamples(t *testing.T) {
 	for _, want := range []string{
 		"Usage:",
 		"Commands:",
-		"Notes:",
+		"Can delete services created by other tools.",
+		"Redact sensitive values before sharing the output.",
 		"Examples:",
 		`nssmr install MyService "C:\apps\worker.exe" '--config "C:\Program Files\Worker\worker.yml"'`,
 		`nssmr set MyService AppParameters '--config "C:\Program Files\Worker\worker.yml"'`,
 		`nssmr set MyService AppEvents Start/Pre "C:\hooks\before-start.cmd"`,
 		`nssmr dump MyService CloneService`,
+		"Documentation:",
+		"https://github.com/jonlabelle/nssm-redux/blob/main/docs/command-reference.md",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("help output missing %q\noutput:\n%s", want, got)

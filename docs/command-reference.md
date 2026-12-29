@@ -61,7 +61,7 @@ Restart the Windows service to apply changes to application settings. Automatic 
 
 | Command   | Syntax                    | What it does                                                          | Example                   |
 | --------- | ------------------------- | --------------------------------------------------------------------- | ------------------------- |
-| `help`    | `nssmr help`              | Prints usage, notes, and examples.                                    | `nssmr help`              |
+| `help`    | `nssmr help`              | Prints command syntax, descriptions, and examples.                    | `nssmr help`              |
 | `version` | `nssmr version`           | Prints the CLI version string.                                        | `nssmr version`           |
 | `service` | `nssmr service <service>` | Internal entry point that Windows calls to run the installed service. | `nssmr service MyService` |
 

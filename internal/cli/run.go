@@ -321,7 +321,8 @@ const usageText = `nssmr manages Windows services that wrap an existing executab
 Usage:
   nssmr install <service> <application> [arguments...]
   nssmr remove <service>
-  nssmr start|stop|restart|pause|continue|rotate <service>
+  nssmr start|stop|restart|pause|continue <service>
+  nssmr rotate <service>
   nssmr status|statuscode <service>
   nssmr list
   nssmr processes <service> [service...]
@@ -335,30 +336,21 @@ Usage:
 
 Commands:
   install           Create a managed service.
-  remove            Attempt to stop the named Windows service and mark it for deletion.
+  remove            Try to stop the named service, then mark it for deletion.
+                    Can delete services created by other tools.
   start/stop/...    Send commands to the Windows Service Control Manager (SCM).
+  rotate            Request online log rotation.
   status/list/...   Inspect service state, service names, or process trees.
   get/set/reset     Read or update NSSM-compatible settings.
+                    AppExit and AppEvents require an additional key.
+                    Restart the service after changing application settings.
   dump              Export commands for the supported service configuration.
+                    Redact sensitive values before sharing the output.
   service           Internal SCM entry point used by installed services.
 
-Notes:
-  remove can delete services created by other tools, subject to SCM permissions.
-  start and stop wait up to 30 seconds for the requested SCM state.
-  status reports the Windows service state. AppExit=Ignore can leave the wrapper
-  running after the child exits.
-  list checks for a Parameters\Application registry value.
-  rotate sends a request. Redirect stdout or stderr and enable AppRotateFiles
-  and AppRotateOnline before starting the service.
-  AppExit and AppEvents require a key such as Default, 2, or Start/Pre.
-  Restart the service to apply changes to its application settings.
-  dump can contain sensitive arguments, environment values, and hook commands.
-  Share only redacted excerpts.
-  install and set AppParameters join their arguments with spaces. Preserve the
-  literal quotes the managed program needs. The examples use PowerShell 7.3+
-  with default native argument passing.
-
 Examples:
+  These examples use PowerShell 7.3+ with default native argument passing.
+
   nssmr install MyService "C:\apps\worker.exe" '--config "C:\Program Files\Worker\worker.yml"'
   nssmr set MyService AppParameters '--config "C:\Program Files\Worker\worker.yml"'
   nssmr set MyService AppDirectory "C:\apps"
@@ -368,4 +360,7 @@ Examples:
   nssmr set MyService Start SERVICE_DELAYED_AUTO_START
   nssmr start MyService
   nssmr get MyService AppParameters
-  nssmr dump MyService CloneService`
+  nssmr dump MyService CloneService
+
+Documentation:
+  https://github.com/jonlabelle/nssm-redux/blob/main/docs/command-reference.md`

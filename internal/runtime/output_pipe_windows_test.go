@@ -16,6 +16,35 @@ import (
 	"github.com/jonlabelle/nssm-redux/internal/config"
 )
 
+func TestOutputDrainAfterEOF(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "output.log")
+	sink, err := openLogSink(path, config.LogRotationSettings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sink.close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	capture := &OutputCapture{}
+	writer, err := capture.addPipe(ctx, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-capture.pipes[0].done:
+	case <-ctx.Done():
+		t.Fatal("output pipe did not finish reading EOF")
+	}
+	if err := capture.Drain(); err != nil {
+		t.Fatalf("Drain() after EOF = %v", err)
+	}
+}
+
 func TestOutputDrainFlushesBufferedWritesBeforeTimingOut(t *testing.T) {
 	t.Parallel()
 

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -24,12 +24,15 @@ type OutputCapture struct {
 }
 
 type outputPipe struct {
-	reader   *os.File
-	writer   *os.File
-	cancel   context.CancelFunc
-	done     chan struct{}
-	draining atomic.Bool
-	err      error
+	reader *os.File
+	writer *os.File
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+
+	mu       sync.Mutex
+	draining bool
+	closed   bool
 }
 
 func (c *OutputCapture) addPipe(ctx context.Context, sink *logSink) (*os.File, error) {
@@ -88,11 +91,9 @@ func (c *OutputCapture) Drain() error {
 	}
 	var err error
 	for _, pipe := range c.pipes {
-		if pipe.draining.CompareAndSwap(false, true) {
-			if deadlineErr := pipe.reader.SetReadDeadline(time.Now().Add(outputIdleTimeout)); deadlineErr != nil && !errors.Is(deadlineErr, os.ErrClosed) {
-				pipe.cancel()
-				err = joinRuntimeError(err, deadlineErr)
-			}
+		if deadlineErr := pipe.resetIdleDeadline(true); deadlineErr != nil {
+			pipe.cancel()
+			err = joinRuntimeError(err, deadlineErr)
 		}
 	}
 	for _, pipe := range c.pipes {
@@ -110,21 +111,38 @@ func (c *OutputCapture) abort() {
 	}
 }
 
+func (p *outputPipe) resetIdleDeadline(drain bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.draining = p.draining || drain
+	if p.draining && !p.closed {
+		return p.reader.SetReadDeadline(time.Now().Add(outputIdleTimeout))
+	}
+	return nil
+}
+
+func (p *outputPipe) closeReader() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		_ = p.reader.Close()
+	}
+}
+
 func (p *outputPipe) copyOutput(ctx context.Context, sink *logSink, finishRotation <-chan struct{}) {
 	defer close(p.done)
 	defer p.cancel()
-	defer func() { _ = p.reader.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = p.reader.Close() })
+	defer p.closeReader()
+	stop := context.AfterFunc(ctx, p.closeReader)
 	defer stop()
 
 	buffer := make([]byte, 32*1024)
 	for {
-		if p.draining.Load() {
-			// A slow write or rollover must not consume the next read's idle budget.
-			if err := p.reader.SetReadDeadline(time.Now().Add(outputIdleTimeout)); err != nil {
-				p.err = err
-				return
-			}
+		// A slow write or rollover must not consume the next read's idle budget.
+		if err := p.resetIdleDeadline(false); err != nil {
+			p.err = err
+			return
 		}
 		n, err := p.reader.Read(buffer)
 		if n > 0 {

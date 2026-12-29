@@ -12,7 +12,7 @@
 
 Run the commands from the repository root. Use the minimum Go version declared in [go.mod](../go.mod) or a newer version.
 
-## Build and Test
+## Build and test
 
 The `build` task writes a host binary to `bin/`. The `build-windows` task writes `dist/nssmr-windows-amd64.exe` and `dist/nssmr-windows-arm64.exe`.
 
@@ -23,8 +23,7 @@ For VS Code, use **Terminal → Run Task** to run the [workspace tasks](../.vsco
 Use PowerShell 7 or newer.
 
 ```powershell
-.\build.ps1 test
-.\build.ps1 build
+.\build.ps1 -Task test,build
 .\build.ps1 build-windows
 ```
 
@@ -42,7 +41,7 @@ make build-windows
 
 Service installation, control, and runtime supervision require Windows.
 
-## Windows Version Metadata
+## Windows version metadata
 
 Windows cross-builds and release binaries embed VERSIONINFO from [build/windows-versioninfo.json](../build/windows-versioninfo.json). To use a different file, pass `-VersionInfoFile <path>` to `build.ps1` or `WINDOWS_VERSIONINFO=<path>` to `make`.
 
@@ -59,7 +58,7 @@ Fixed versions use up to four 16-bit numeric components. For example, both `v1.2
 
 After CI passes on `main`, semantic-release uses Conventional Commits to determine whether to publish a new version. A release updates the [changelog](../CHANGELOG.md), creates a `vX.Y.Z` tag, and publishes a GitHub release.
 
-The release workflow runs `make release-artifacts VERSION=vX.Y.Z` to build the Windows archives and `SHA256SUMS.txt` in `dist/`. Each archive contains `nssmr.exe`, the README, the license, and the changelog.
+The release workflow runs `make release-artifacts VERSION=vX.Y.Z` to build the Windows archives and `SHA256SUMS.txt` in `dist/`. Each archive contains `nssmr.exe`, the README and its logo, the license, and the changelog. The checksums cover the ZIP files.
 
 ---
 

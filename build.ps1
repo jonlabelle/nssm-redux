@@ -13,6 +13,8 @@
         build-windows, build-windows-amd64, build-windows-arm64, test, vet, lint,
         fmt, and clean.
 
+        Use a comma-separated list with -Task to run multiple tasks.
+
     .PARAMETER App
         Application/binary base name to produce (default: nssmr).
 
@@ -52,7 +54,7 @@
         Shows task help and usage information.
 
     .EXAMPLE
-        PS > .\build.ps1 test build
+        PS > .\build.ps1 -Task test,build
 
         Runs tests first, then builds the host binary.
 
@@ -283,12 +285,13 @@ function Show-Help
 {
     @'
 Usage:
-  .\build.ps1 <task> [<task> ...]
+  .\build.ps1 [<task>]
+  .\build.ps1 -Task <task1>,<task2>[,...]
 
 Common tasks:
   test                  Run go test ./...
   build                 Build the host binary into bin/
-  build-windows         Build dist/nssmr-windows-amd64.exe and arm64.exe
+  build-windows         Build the Windows amd64 and arm64 binaries into dist/
   build-windows-amd64   Build dist/nssmr-windows-amd64.exe
   build-windows-arm64   Build dist/nssmr-windows-arm64.exe
   vet                   Run go vet ./...
@@ -298,7 +301,7 @@ Common tasks:
   help                  Show this help
 
 Examples:
-  .\build.ps1 test build
+  .\build.ps1 -Task test,build
   .\build.ps1 build-windows
   .\build.ps1 build-windows -WindowsArch amd64
   .\build.ps1 build-windows -VersionInfoFile .\build\windows-versioninfo.json

@@ -24,4 +24,4 @@ Test only on systems you own or are authorized to assess. Avoid disrupting servi
 
 ## What to Expect
 
-The maintainer aims to acknowledge reports within three business days, provide weekly updates during triage and remediation, and explain any decision to decline a report.
+We aim to acknowledge reports within three business days, provide updates during triage/remediation, and explain any decision to decline a report.

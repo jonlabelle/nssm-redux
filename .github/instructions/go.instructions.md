@@ -262,12 +262,12 @@ Follow idiomatic Go practices and community standards when writing Go code. Thes
   - Always close the writer; use `CloseWithError(err)` on failures
   - `io.Pipe` is for streaming, not rewinding or making readers reusable
 
-- **Warning:** When using `io.Pipe` (especially with multipart writers), all writes must be performed in strict, sequential order. Do not write concurrently or out of order—multipart boundaries and chunk order must be preserved. Out-of-order or parallel writes can corrupt the stream and result in errors.
+- `io.Pipe` supports concurrent calls to `Write` and serializes the individual writes.
 
 - Streaming multipart/form-data with `io.Pipe`:
   - `pr, pw := io.Pipe()`; `mw := multipart.NewWriter(pw)`; use `pr` as the HTTP request body
   - Set `Content-Type` to `mw.FormDataContentType()`
-  - In a goroutine: write all parts to `mw` in the correct order; on error `pw.CloseWithError(err)`; on success `mw.Close()` then `pw.Close()`
+  - Write the parts in order through `mw` in one goroutine. Close `mw` to write the final boundary, then close `pw`. Call `pw.CloseWithError(err)` if writing a part or the final boundary fails.
   - Do not store request/in-flight form state on a long-lived client; build per call
   - Streamed bodies are not rewindable; for retries/redirects, buffer small payloads or provide `GetBody`
 

@@ -16,9 +16,9 @@ Download Windows binaries and read the release notes on the [latest GitHub relea
 | Windows x64 (Intel and AMD) | [`nssmr-windows-amd64.zip`](https://github.com/jonlabelle/nssm-redux/releases/latest/download/nssmr-windows-amd64.zip) |
 | Windows ARM64               | [`nssmr-windows-arm64.zip`](https://github.com/jonlabelle/nssm-redux/releases/latest/download/nssmr-windows-arm64.zip) |
 
-SHA-256 checksums ([`SHA256SUMS.txt`](https://github.com/jonlabelle/nssm-redux/releases/latest/download/SHA256SUMS.txt))
+In PowerShell, run `Get-FileHash .\nssmr-windows-amd64.zip -Algorithm SHA256` for the x64 ZIP, or substitute the ARM64 filename. Compare the hash with the matching entry in [`SHA256SUMS.txt`](https://github.com/jonlabelle/nssm-redux/releases/latest/download/SHA256SUMS.txt) from the same release.
 
-## Quick Start
+## Quick start
 
 Try `nssmr` with Windows' built-in `ping.exe`. The demo service pings your own computer at `127.0.0.1` until you stop it.
 
@@ -31,7 +31,7 @@ Try `nssmr` with Windows' built-in `ping.exe`. The demo service pings your own c
    .\nssmr.exe status NssmrDemo
    ```
 
-   `status` prints `SERVICE_RUNNING` once the service starts.
+   By default, `install` configures the service to start at boot under `LocalSystem`. `status` prints `SERVICE_RUNNING` once the service starts.
 
 3. Stop and remove the demo service when you're done.
 
@@ -45,6 +45,8 @@ For your own service, provide a service name and the full path to your executabl
 ```text
 .\nssmr.exe install <service-name> "<executable-path>" [arguments...]
 ```
+
+For arguments that contain spaces, follow the [argument quoting examples](https://github.com/jonlabelle/nssm-redux/blob/main/docs/command-reference.md#arguments-and-quoting).
 
 ## Documentation
 

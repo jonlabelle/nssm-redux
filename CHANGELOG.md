@@ -4,18 +4,25 @@
 
 ### Dependencies
 
-* **deps-go:** bump golang.org/x/sys from 0.50.0 to 0.51.0 in the go-dependencies group ([#10](https://github.com/jonlabelle/nssm-redux/issues/10)) ([30d48e8](https://github.com/jonlabelle/nssm-redux/commit/30d48e8dcf590f0bd0de264cb221230638a18600))
+- Updated `golang.org/x/sys` from `0.50.0` to `0.51.0`. [#10](https://github.com/jonlabelle/nssm-redux/issues/10) · [30d48e8](https://github.com/jonlabelle/nssm-redux/commit/30d48e8dcf590f0bd0de264cb221230638a18600)
 
 ## [1.1.2](https://github.com/jonlabelle/nssm-redux/compare/v1.1.1...v1.1.2) (2026-12-25)
 
+### Dependencies
+
+- Updated `golang.org/x/sys` from `0.49.0` to `0.50.0`. [#9](https://github.com/jonlabelle/nssm-redux/issues/9) · [d01fc95](https://github.com/jonlabelle/nssm-redux/commit/d01fc950a9c1cec51f4bb07965d04de5200e0a8e)
+
 ## [1.1.1](https://github.com/jonlabelle/nssm-redux/compare/v1.1.0...v1.1.1) (2026-10-23)
 
-# [1.1.0](https://github.com/jonlabelle/nssm-redux/compare/v1.0.0...v1.1.0) (2026-09-23)
+### Dependencies
 
+- Updated `golang.org/x/sys` from `0.48.0` to `0.49.0`. [#8](https://github.com/jonlabelle/nssm-redux/issues/8) · [055ca93](https://github.com/jonlabelle/nssm-redux/commit/055ca936d78e35041eeb4a14baabd4b165cf1bb4)
+
+## [1.1.0](https://github.com/jonlabelle/nssm-redux/compare/v1.0.0...v1.1.0) (2026-09-23)
 
 ### Features
 
-* **release:** bump patch version on go deps updates ([139b5a6](https://github.com/jonlabelle/nssm-redux/commit/139b5a6129413a4f0caf77bb7fb25ea5a307a9df))
+- Release automation now publishes a patch release for Go dependency updates. [139b5a6](https://github.com/jonlabelle/nssm-redux/commit/139b5a6129413a4f0caf77bb7fb25ea5a307a9df)
 
 ## 1.0.0 (2026-06-12)
 

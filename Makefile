@@ -41,9 +41,10 @@ release-artifacts: ## Build Windows release zip files and checksums
 	@mkdir -p "$(DIST)/package"
 	@set -e; for arch in $(WINDOWS_ARCHES); do \
 		package="$(DIST)/package/$(APP)-windows-$$arch"; \
-		mkdir -p "$$package"; \
+		mkdir -p "$$package/docs/images"; \
 		$(GOENV) CGO_ENABLED=0 $(GO) run ./internal/tools/winbuild -source "$(CMD)" -out "$$package/$(APP).exe" -arch "$$arch" -version "$(VERSION)" -versioninfo "$(WINDOWS_VERSIONINFO)"; \
 		cp README.md LICENSE CHANGELOG.md "$$package/"; \
+		cp docs/images/nssm-redux-logo.svg "$$package/docs/images/"; \
 		( cd "$(DIST)/package" && zip -qr "../$(APP)-windows-$$arch.zip" "$(APP)-windows-$$arch" ); \
 	done
 	@( cd "$(DIST)" && sha256sum $(APP)-windows-*.zip > SHA256SUMS.txt )

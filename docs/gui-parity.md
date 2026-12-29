@@ -12,7 +12,7 @@
 
 This checklist maps settings from the classic NSSM GUI to their `nssmr` equivalents. For accepted values and examples, see the [settings reference](settings-reference.md).
 
-## Managed-Service Features
+## Managed service features
 
 | Legacy GUI area                                                     | Status in `nssmr` | Notes                                                                                                                                         |
 | ------------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -28,15 +28,15 @@ This checklist maps settings from the classic NSSM GUI to their `nssmr` equivale
 | Lifecycle hooks                                                     | Covered           | Use `AppEvents` with classic keys such as `Start/Pre` and `Rotate/Post`.                                                                      |
 | Service dependencies                                                | Covered in part   | `DependOnService` is supported.                                                                                                               |
 
-## Current Functional Gaps
+## Current functional gaps
 
-| Legacy GUI feature                                          | Status in `nssmr` | Notes                                                                                                                                                                  |
-| ----------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Interactive desktop service (`SERVICE_INTERACTIVE_PROCESS`) | Missing           | Classic NSSM could enable desktop interaction for `LocalSystem` services from the Logon tab. `nssmr` does not currently expose a `Type` setting or an equivalent flag. |
-| Redirect hook output through the service log streams        | Missing           | The GUI exposed a "Redirect output from hooks" option. `nssmr` runs hooks via `cmd.exe`, but does not currently wire hook stdout/stderr to `AppStdout` or `AppStderr`. |
-| Truncate or replace redirected stdout/stderr files on open  | Missing           | Classic NSSM's Rotation tab could switch stdout/stderr to `CREATE_ALWAYS`. `nssmr` currently uses append-oriented file opening for redirected output.                  |
-| Dependency groups (`DependOnGroup`)                         | Missing           | Classic NSSM supported both `DependOnService` and `DependOnGroup`. `nssmr` currently exposes only `DependOnService`.                                                   |
-| Editing non-managed or native services                      | Missing           | NSSM's GUI could inspect and edit some properties of services it did not create. `nssmr` only manages services that have an `nssmr` `Parameters` tree.                 |
+| Legacy GUI feature                                          | Status in `nssmr` | Notes                                                                                                                                                                                                                  |
+| ----------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Interactive desktop service (`SERVICE_INTERACTIVE_PROCESS`) | Missing           | Classic NSSM could enable desktop interaction for `LocalSystem` services from the Logon tab. `nssmr` does not currently expose a `Type` setting or an equivalent flag.                                                 |
+| Redirect hook output through the service log streams        | Missing           | The GUI exposed a "Redirect output from hooks" option. `nssmr` runs hooks via `cmd.exe`, but does not currently wire hook stdout/stderr to `AppStdout` or `AppStderr`.                                                 |
+| Truncate or replace redirected stdout/stderr files on open  | Missing           | Classic NSSM's Rotation tab could switch stdout/stderr to `CREATE_ALWAYS`. `nssmr` currently uses append-oriented file opening for redirected output.                                                                  |
+| Dependency groups (`DependOnGroup`)                         | Missing           | Classic NSSM supported both `DependOnService` and `DependOnGroup`. `nssmr` currently exposes only `DependOnService`.                                                                                                   |
+| Editing native Windows services                             | Limited           | Most settings require a `Parameters\Application` registry value. `ObjectName` and [service controls](command-reference.md#create-and-control-services) act directly through the Windows Service Control Manager (SCM). |
 
 ---
 

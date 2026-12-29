@@ -334,20 +334,33 @@ Usage:
   nssmr help
 
 Commands:
-  install/remove    Create or delete a managed service.
-  start/stop/...    Control a service through the Windows SCM.
-  status/list/...   Inspect service state, process trees, or exported config.
+  install           Create a managed service.
+  remove            Attempt to stop the named Windows service and mark it for deletion.
+  start/stop/...    Send commands to the Windows Service Control Manager (SCM).
+  status/list/...   Inspect service state, service names, or process trees.
   get/set/reset     Read or update NSSM-compatible settings.
-  dump              Emit commands that recreate the current configuration.
-  service           Internal SCM entrypoint used by installed services.
+  dump              Export commands for the supported service configuration.
+  service           Internal SCM entry point used by installed services.
 
 Notes:
-  install stores everything after <application> as AppParameters.
-  AppExit and AppEvents require an [additional] key such as Default, 2, or Start/Pre.
-  Quote paths with spaces and any argument your shell would otherwise split.
+  remove can delete services created by other tools, subject to SCM permissions.
+  start and stop wait up to 30 seconds for the requested SCM state.
+  status reports the Windows service state. AppExit=Ignore can leave the wrapper
+  running after the child exits.
+  list checks for a Parameters\Application registry value.
+  rotate sends a request. Redirect stdout or stderr and enable AppRotateFiles
+  and AppRotateOnline before starting the service.
+  AppExit and AppEvents require a key such as Default, 2, or Start/Pre.
+  Restart the service to apply changes to its application settings.
+  dump can contain sensitive arguments, environment values, and hook commands.
+  Share only redacted excerpts.
+  install and set AppParameters join their arguments with spaces. Preserve the
+  literal quotes the managed program needs. The examples use PowerShell 7.3+
+  with default native argument passing.
 
 Examples:
-  nssmr install MyService "C:\apps\worker.exe" --config "C:\apps\worker.yml"
+  nssmr install MyService "C:\apps\worker.exe" '--config "C:\Program Files\Worker\worker.yml"'
+  nssmr set MyService AppParameters '--config "C:\Program Files\Worker\worker.yml"'
   nssmr set MyService AppDirectory "C:\apps"
   nssmr set MyService AppStdout "C:\logs\worker.out.log"
   nssmr set MyService AppEnvironment "ENV=prod" "PORT=8080"

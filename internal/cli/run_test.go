@@ -47,7 +47,8 @@ func TestHelpIncludesStructuredExamples(t *testing.T) {
 		"Commands:",
 		"Notes:",
 		"Examples:",
-		`nssmr install MyService "C:\apps\worker.exe" --config "C:\apps\worker.yml"`,
+		`nssmr install MyService "C:\apps\worker.exe" '--config "C:\Program Files\Worker\worker.yml"'`,
+		`nssmr set MyService AppParameters '--config "C:\Program Files\Worker\worker.yml"'`,
 		`nssmr set MyService AppEvents Start/Pre "C:\hooks\before-start.cmd"`,
 		`nssmr dump MyService CloneService`,
 	} {

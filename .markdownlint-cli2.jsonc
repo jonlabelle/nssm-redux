@@ -24,7 +24,8 @@
         "text",
         "xml",
         "yaml",
-        "plaintext"
+        "plaintext",
+        "go"
       ],
       "language_only": true
     },

@@ -22,7 +22,7 @@ func TestOutputDrainAfterEOF(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "output.log")
 	sink := newLogSink(path, config.LogRotationSettings{}, nil)
-	if err := sink.prepare(t.Context(), nil); err != nil {
+	if err := sink.prepare(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = sink.close() }()
@@ -53,7 +53,7 @@ func TestOutputDrainFlushesBufferedWritesBeforeTimingOut(t *testing.T) {
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "output.log")
 	sink := newLogSink(path, config.LogRotationSettings{}, nil)
-	if err := sink.prepare(t.Context(), nil); err != nil {
+	if err := sink.prepare(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = sink.close() }()
@@ -94,6 +94,66 @@ func TestOutputDrainFlushesBufferedWritesBeforeTimingOut(t *testing.T) {
 	log, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(log, data) {
 		t.Fatalf("log has %d of %d bytes after drain, read error = %v", len(log), len(data), err)
+	}
+}
+
+func TestOutputDrainReleasesManualRotation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	service := config.Default("manual-rollover-test")
+	service.Directory = t.TempDir()
+	service.StdoutPath = "child.log"
+	service.Logging = config.LogRotationSettings{Enabled: true, Online: true, RotateDelay: time.Hour}
+	output, err := OpenOutput(ctx, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = output.Close() }()
+	capture := &OutputCapture{}
+	writer, err := capture.addPipe(ctx, output.stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	rotated := make(chan error, 1)
+	go func() { rotated <- output.Rotate(ctx) }()
+
+	path := filepath.Join(service.Directory, service.StdoutPath)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ticker.C:
+		case err := <-rotated:
+			t.Fatalf("manual rotation returned before reaching its delay: %v", err)
+		case <-ctx.Done():
+			t.Fatal("manual rotation did not reach its delay")
+		}
+	}
+	const tail = "buffered during manual rotation\n"
+	if _, err := writer.WriteString(tail); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := capture.Drain(); err != nil {
+		t.Fatalf("drain while a manual rotation was delayed: %v", err)
+	}
+	if err := <-rotated; err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != tail {
+		t.Fatalf("active log = %q, %v, want %q", data, err, tail)
 	}
 }
 

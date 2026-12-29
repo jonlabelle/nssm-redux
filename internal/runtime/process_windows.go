@@ -102,7 +102,7 @@ func Start(service config.Service, logger Logger, output *Output) (*Process, err
 		}
 		// A piped child can start while the capture workers rotate and open its logs.
 		if output != nil && !output.piped {
-			if err := output.prepare(context.Background()); err != nil {
+			if err := output.prepare(context.Background(), true); err != nil {
 				return nil, joinRuntimeError(err, output.Close())
 			}
 		}

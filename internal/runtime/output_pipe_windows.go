@@ -24,13 +24,13 @@ var errOutputDrainBudget = errors.New("post-exit output drain exceeded its time 
 
 // OutputCapture contains the readers for one command's piped output.
 type OutputCapture struct {
-	pipes          []*outputPipe
-	finishRotation chan struct{}
-	drainOnce      sync.Once
-	drainErr       error
+	pipes     []*outputPipe
+	drainOnce sync.Once
+	drainErr  error
 }
 
 type outputPipe struct {
+	sink   *logSink
 	reader *os.File
 	writer *os.File
 	cancel context.CancelCauseFunc
@@ -48,9 +48,9 @@ func (c *OutputCapture) addPipe(ctx context.Context, sink *logSink) (*os.File, e
 		return nil, err
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	pipe := &outputPipe{reader: reader, writer: writer, cancel: cancel, done: make(chan struct{})}
+	pipe := &outputPipe{sink: sink, reader: reader, writer: writer, cancel: cancel, done: make(chan struct{})}
 	c.pipes = append(c.pipes, pipe)
-	go pipe.copyOutput(ctx, sink, c.finishRotation)
+	go pipe.copyOutput(ctx)
 	return writer, nil
 }
 
@@ -97,9 +97,6 @@ func (c *OutputCapture) Drain() error {
 		return nil
 	}
 	c.drainOnce.Do(func() {
-		if c.finishRotation != nil {
-			close(c.finishRotation)
-		}
 		c.drainErr = c.drain()
 	})
 	return c.drainErr
@@ -114,6 +111,14 @@ func (c *OutputCapture) drain() error {
 
 	var err error
 	for _, pipe := range c.pipes {
+		select {
+		case <-pipe.done:
+			continue
+		default:
+		}
+		// Wake a rotation on this sink regardless of which command started it.
+		pipe.sink.beginDrain()
+		defer pipe.sink.endDrain()
 		if deadlineErr := pipe.resetIdleDeadline(true); deadlineErr != nil {
 			pipe.cancel(deadlineErr)
 			err = joinRuntimeError(err, deadlineErr)
@@ -153,14 +158,15 @@ func (p *outputPipe) closeReader() {
 	}
 }
 
-func (p *outputPipe) copyOutput(ctx context.Context, sink *logSink, finishRotation <-chan struct{}) {
+func (p *outputPipe) copyOutput(ctx context.Context) {
 	defer close(p.done)
 	defer p.cancel(nil)
 	defer p.closeReader()
 	stop := context.AfterFunc(ctx, p.closeReader)
 	defer stop()
 
-	sink.recordError(sink.prepare(ctx, finishRotation))
+	sink := p.sink
+	sink.recordError(sink.prepare(ctx, true))
 	buffer := make([]byte, 32*1024)
 	for {
 		if cause := context.Cause(ctx); cause != nil {
@@ -174,7 +180,7 @@ func (p *outputPipe) copyOutput(ctx context.Context, sink *logSink, finishRotati
 		}
 		n, err := p.reader.Read(buffer)
 		if n > 0 {
-			if writeErr := sink.writeOutput(ctx, finishRotation, buffer[:n]); writeErr != nil {
+			if writeErr := sink.writeOutput(ctx, buffer[:n]); writeErr != nil {
 				p.err = context.Cause(ctx)
 				if p.err == nil {
 					p.err = writeErr

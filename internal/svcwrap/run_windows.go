@@ -221,6 +221,9 @@ func finishService(requests <-chan svc.ChangeRequest, changes chan<- svc.Status,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		if trigger != "" {
+			hooks.prepareStopOutput()
+		}
 		hooks.output.SkipRotationDelay()
 		if trigger != "" {
 			hooks.state.lastControl = trigger
@@ -283,6 +286,7 @@ func (h *serviceHandler) waitForRestartWindow(
 	}
 
 	resetThrottle := false
+	cleanupRotationQueued := false
 	for {
 		idle := hooks.pendingOutputHooks()
 		var request svc.ChangeRequest
@@ -325,7 +329,14 @@ func (h *serviceHandler) waitForRestartWindow(
 			}
 		case svc.Stop, svc.Shutdown:
 			return controlName(request.Cmd), resetThrottle
-		case rotateControl, svc.PowerEvent:
+		case rotateControl:
+			// Once eligible to restart, coalesce further requests into the same
+			// cleanup rotation so sustained requests cannot prevent a launch.
+			if !cleanupRotationQueued {
+				cleanupRotationQueued = restart == nil
+				hooks.handleRuntimeControl(request, nil)
+			}
+		case svc.PowerEvent:
 			hooks.handleRuntimeControl(request, nil)
 		}
 	}

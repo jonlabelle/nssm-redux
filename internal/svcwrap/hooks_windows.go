@@ -35,9 +35,16 @@ type hookRunner struct {
 	outputHooks int
 	outputIdle  chan struct{}
 
-	rotationCtx    context.Context
-	cancelRotation context.CancelFunc
-	rotationSlot   chan struct{}
+	rotationCtx     context.Context
+	cancelRotation  context.CancelFunc
+	rotationActive  bool
+	rotationPending *rotationRequest
+}
+
+type rotationRequest struct {
+	state   serviceState
+	output  *runtime.Output
+	process *runtime.Process
 }
 
 type serviceState struct {
@@ -128,57 +135,90 @@ func (h *hookRunner) handleRuntimeControl(request svc.ChangeRequest, process *ru
 func (h *hookRunner) rotate(process *runtime.Process) {
 	if h.rotationCtx == nil {
 		h.rotationCtx, h.cancelRotation = context.WithCancel(context.Background())
-		h.rotationSlot = make(chan struct{}, 1)
 	}
-	ctx := h.rotationCtx
-	state := *h.state
-	rotation := hookRunner{cfg: h.cfg, serviceStart: h.serviceStart, state: &state, logger: h.logger, output: h.output}
-	h.beginOutputHook()
-	go func() {
-		defer h.finishOutputHook()
-		select {
-		case h.rotationSlot <- struct{}{}:
-			defer func() { <-h.rotationSlot }()
-		case <-ctx.Done():
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
+	request := rotationRequest{state: *h.state, output: h.output, process: process}
+	h.outputMu.Lock()
+	if h.rotationActive {
+		h.rotationPending = &request
+		h.outputMu.Unlock()
+		return
+	}
+	h.rotationActive = true
+	h.outputMu.Unlock()
 
-		trigger := state.lastControl
-		if code, err := rotation.runSync(ctx, config.HookRotatePre, trigger, process); err != nil && ctx.Err() == nil {
-			h.logger.Warnf("rotate pre-hook failed: %v", err)
-		} else if code != 0 && ctx.Err() == nil {
-			h.logger.Warnf("rotate pre-hook exited with code %d", code)
+	h.beginOutputHook()
+	go h.runRotations(h.rotationCtx, request)
+}
+
+func (h *hookRunner) runRotations(ctx context.Context, request rotationRequest) {
+	defer h.finishOutputHook()
+	for {
+		if ctx.Err() == nil {
+			h.runRotation(ctx, request)
 		}
-		var err error
-		if ctx.Err() != nil {
+		h.outputMu.Lock()
+		if h.rotationPending == nil || ctx.Err() != nil {
+			h.rotationPending = nil
+			h.rotationActive = false
+			h.outputMu.Unlock()
 			return
 		}
-		if process != nil {
-			err = process.Rotate(ctx)
-		} else if rotation.output != nil {
-			err = rotation.output.Rotate(ctx)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			h.logger.Warnf("rotate managed logs: %v", err)
-		}
-		if code, err := rotation.runSync(ctx, config.HookRotatePost, trigger, process); err != nil && ctx.Err() == nil {
-			h.logger.Warnf("rotate post-hook failed: %v", err)
-		} else if code != 0 && ctx.Err() == nil {
-			h.logger.Warnf("rotate post-hook exited with code %d", code)
-		}
-	}()
+		request = *h.rotationPending
+		h.rotationPending = nil
+		h.outputMu.Unlock()
+	}
+}
+
+func (h *hookRunner) runRotation(ctx context.Context, request rotationRequest) {
+	rotation := hookRunner{cfg: h.cfg, serviceStart: h.serviceStart, state: &request.state, logger: h.logger, output: request.output}
+	trigger := request.state.lastControl
+	if code, err := rotation.runSync(ctx, config.HookRotatePre, trigger, request.process); err != nil && ctx.Err() == nil {
+		h.logger.Warnf("rotate pre-hook failed: %v", err)
+	} else if code != 0 && ctx.Err() == nil {
+		h.logger.Warnf("rotate pre-hook exited with code %d", code)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	var err error
+	if request.process != nil {
+		err = request.process.Rotate(ctx)
+	} else if rotation.output != nil {
+		err = rotation.output.Rotate(ctx)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		h.logger.Warnf("rotate managed logs: %v", err)
+	}
+	if code, err := rotation.runSync(ctx, config.HookRotatePost, trigger, request.process); err != nil && ctx.Err() == nil {
+		h.logger.Warnf("rotate post-hook failed: %v", err)
+	} else if code != 0 && ctx.Err() == nil {
+		h.logger.Warnf("rotate post-hook exited with code %d", code)
+	}
 }
 
 func (h *hookRunner) stopRotations() {
 	if h.cancelRotation != nil {
 		h.cancelRotation()
 	}
+}
+
+func (h *hookRunner) redirectsOutput() bool {
+	return h.cfg.RedirectHook && (h.cfg.StdoutPath != "" || h.cfg.StderrPath != "")
+}
+
+func (h *hookRunner) prepareStopOutput() {
+	if h.output != nil || !h.redirectsOutput() || strings.TrimSpace(h.cfg.Hooks[config.HookStopPre]) == "" {
+		return
+	}
+	output, err := runtime.OpenOutputForStop(h.cfg)
+	if err != nil {
+		h.logger.Warnf("open redirected logs for stop hook: %v", err)
+		return
+	}
+	h.output = output
 }
 
 func (h *hookRunner) closeOutput() {

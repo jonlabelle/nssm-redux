@@ -37,12 +37,25 @@ type logSink struct {
 	prepareOnce  sync.Once
 	prepareErr   error
 
+	drainMu      sync.Mutex
+	drainCount   int
+	drainStarted chan struct{}
+
 	errMu sync.Mutex
 	err   error
 }
 
 // OpenOutput prepares log files before the first hook runs.
 func OpenOutput(ctx context.Context, service config.Service) (*Output, error) {
+	return openOutput(ctx, service, true)
+}
+
+// OpenOutputForStop opens the configured logs for a stop hook after canceled startup.
+func OpenOutputForStop(service config.Service) (*Output, error) {
+	return openOutput(context.Background(), service, false)
+}
+
+func openOutput(ctx context.Context, service config.Service, rotateOnOpen bool) (*Output, error) {
 	service.Normalize()
 	dir, err := expandWindowsString(service.Directory)
 	if err != nil {
@@ -52,7 +65,7 @@ func OpenOutput(ctx context.Context, service config.Service) (*Output, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := output.prepare(ctx); err != nil {
+	if err := output.prepare(ctx, rotateOnOpen); err != nil {
 		return nil, joinRuntimeError(err, output.Close())
 	}
 	return output, nil
@@ -90,10 +103,10 @@ func configureOutput(service config.Service, dir string) (*Output, error) {
 	return output, nil
 }
 
-func (o *Output) prepare(ctx context.Context) error {
+func (o *Output) prepare(ctx context.Context, rotateOnOpen bool) error {
 	if o != nil {
 		for _, sink := range o.sinks {
-			if err := sink.prepare(ctx, nil); err != nil {
+			if err := sink.prepare(ctx, rotateOnOpen); err != nil {
 				return err
 			}
 		}
@@ -107,7 +120,7 @@ func (o *Output) StartCommand(ctx context.Context, cmd *exec.Cmd) (*OutputCaptur
 	if o == nil {
 		return nil, cmd.Start()
 	}
-	capture := &OutputCapture{finishRotation: make(chan struct{})}
+	capture := &OutputCapture{}
 	writer := func(sink *logSink) (*os.File, error) {
 		if o.piped {
 			return capture.addPipe(ctx, sink)
@@ -186,7 +199,7 @@ func (o *Output) Rotate(ctx context.Context) error {
 	}
 	var err error
 	for _, sink := range o.sinks {
-		if prepareErr := sink.prepare(ctx, nil); prepareErr != nil {
+		if prepareErr := sink.prepare(ctx, true); prepareErr != nil {
 			err = joinRuntimeError(err, prepareErr)
 			continue
 		}
@@ -195,7 +208,7 @@ func (o *Output) Rotate(ctx context.Context) error {
 		case <-ctx.Done():
 			return joinRuntimeError(err, ctx.Err())
 		}
-		err = joinRuntimeError(err, sink.rotate(ctx, nil))
+		err = joinRuntimeError(err, sink.rotate(ctx))
 		<-sink.access
 	}
 	return err
@@ -208,18 +221,21 @@ func newLogSink(path string, rotation config.LogRotationSettings, stopRotation <
 		stopRotation: stopRotation,
 		access:       make(chan struct{}, 1),
 		lineStart:    true,
+		drainStarted: make(chan struct{}),
 	}
 }
 
-func (s *logSink) prepare(ctx context.Context, finishRotation <-chan struct{}) error {
+func (s *logSink) prepare(ctx context.Context, rotateOnOpen bool) error {
 	s.prepareOnce.Do(func() {
 		if err := ctx.Err(); err != nil {
 			s.prepareErr = err
 			return
 		}
-		if err := s.rotateExisting(ctx, finishRotation); err != nil {
-			s.prepareErr = fmt.Errorf("rotate existing log %s: %w", s.path, err)
-			return
+		if rotateOnOpen {
+			if err := s.rotateExisting(ctx); err != nil {
+				s.prepareErr = fmt.Errorf("rotate existing log %s: %w", s.path, err)
+				return
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			s.prepareErr = err
@@ -242,7 +258,7 @@ func (s *logSink) canRotateOnline() bool {
 	return s.rotation.Enabled && s.rotation.Online
 }
 
-func (s *logSink) writeOutput(ctx context.Context, finishRotation <-chan struct{}, data []byte) error {
+func (s *logSink) writeOutput(ctx context.Context, data []byte) error {
 	select {
 	case s.access <- struct{}{}:
 	case <-ctx.Done():
@@ -255,7 +271,7 @@ func (s *logSink) writeOutput(ctx context.Context, finishRotation <-chan struct{
 
 	err := s.write(data)
 	if s.file != nil && s.canRotateOnline() && s.rotation.SizeBytes > 0 && s.size >= s.rotation.SizeBytes {
-		err = joinRuntimeError(err, s.rotate(ctx, finishRotation))
+		err = joinRuntimeError(err, s.rotate(ctx))
 	}
 	s.recordError(err)
 	// Keep reading after a log error so the writing process can continue.
@@ -305,7 +321,7 @@ func (s *logSink) write(data []byte) error {
 }
 
 // rotate replaces the active log file while holding the sink lock.
-func (s *logSink) rotate(ctx context.Context, finishRotation <-chan struct{}) error {
+func (s *logSink) rotate(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -326,7 +342,7 @@ func (s *logSink) rotate(ctx context.Context, finishRotation <-chan struct{}) er
 		}
 		return fmt.Errorf("rotate %s: %w", s.path, err)
 	}
-	s.waitForRotation(ctx, finishRotation)
+	s.waitForRotation(ctx)
 
 	file, size, err := openLogFile(s.path)
 	if err != nil {
@@ -368,7 +384,7 @@ func (s *logSink) close() error {
 	return err
 }
 
-func (s *logSink) rotateExisting(ctx context.Context, finishRotation <-chan struct{}) error {
+func (s *logSink) rotateExisting(ctx context.Context) error {
 	path := s.path
 	rotation := s.rotation
 	if !rotation.Enabled {
@@ -391,20 +407,41 @@ func (s *logSink) rotateExisting(ctx context.Context, finishRotation <-chan stru
 	if err := os.Rename(path, rotated); err != nil {
 		return err
 	}
-	s.waitForRotation(ctx, finishRotation)
+	s.waitForRotation(ctx)
 	return ctx.Err()
 }
 
-func (s *logSink) waitForRotation(ctx context.Context, finishRotation <-chan struct{}) {
+func (s *logSink) beginDrain() {
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+	if s.drainCount == 0 {
+		close(s.drainStarted)
+	}
+	s.drainCount++
+}
+
+func (s *logSink) endDrain() {
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+	s.drainCount--
+	if s.drainCount == 0 {
+		s.drainStarted = make(chan struct{})
+	}
+}
+
+func (s *logSink) waitForRotation(ctx context.Context) {
 	if s.rotation.RotateDelay <= 0 {
 		return
 	}
+	s.drainMu.Lock()
+	drainStarted := s.drainStarted
+	s.drainMu.Unlock()
 	timer := time.NewTimer(s.rotation.RotateDelay)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
 	case <-ctx.Done():
-	case <-finishRotation:
+	case <-drainStarted:
 	case <-s.stopRotation:
 	}
 }

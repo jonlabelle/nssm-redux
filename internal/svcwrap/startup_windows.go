@@ -12,7 +12,7 @@ import (
 
 func (h *serviceHandler) prepareHookOutput(requests <-chan svc.ChangeRequest, changes chan<- svc.Status, status *svc.Status, hooks *hookRunner) (string, error) {
 	cfg := hooks.cfg
-	if !cfg.RedirectHook || (cfg.StdoutPath == "" && cfg.StderrPath == "") {
+	if !hooks.redirectsOutput() {
 		return "", nil
 	}
 	hooks.closeOutput()
@@ -41,6 +41,7 @@ func (h *serviceHandler) prepareHookOutput(requests <-chan svc.ChangeRequest, ch
 
 	var stop string
 	var queued []svc.ChangeRequest
+	rotationQueued := false
 	serviceDone := h.ctx.Done()
 	for {
 		select {
@@ -67,7 +68,12 @@ func (h *serviceHandler) prepareHookOutput(requests <-chan svc.ChangeRequest, ch
 				cancel()
 			case svc.Interrogate:
 				changes <- *status
-			case rotateControl, svc.PowerEvent:
+			case rotateControl:
+				if stop == "" && !rotationQueued {
+					queued = append(queued, request)
+					rotationQueued = true
+				}
+			case svc.PowerEvent:
 				if stop == "" {
 					queued = append(queued, request)
 				}
@@ -77,7 +83,7 @@ func (h *serviceHandler) prepareHookOutput(requests <-chan svc.ChangeRequest, ch
 				stop = "STOP"
 			}
 			if stop != "" {
-				_ = result.output.Close()
+				hooks.output = result.output
 				return stop, nil
 			}
 			if result.err != nil {

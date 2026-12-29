@@ -139,13 +139,13 @@ For complete configurations, see the [log path and rotation examples](examples.m
 
 At child startup, an existing log must meet every configured age and size threshold to rotate. With both thresholds set to zero, any existing log is eligible. The total size threshold in bytes is `AppRotateBytesHigh << 32 | AppRotateBytes`.
 
-Piped logs that belong only to the child rotate alongside launch. When hooks share the logs, the wrapper prepares them before `Start/Pre`. A Stop request during a restart cancels that preparation. When a command exits, an outstanding rotation delay can end early so its buffered output can drain.
+Piped logs that belong only to the child rotate alongside launch. When hooks share the logs, the wrapper prepares them before `Start/Pre`. A Stop request during a restart cancels that preparation. The wrapper reopens the logs in append mode when needed to capture `Stop/Pre`. When a command exits, a pending rotation delay on its log can end early so buffered output can drain.
 
 ### Online rotation
 
 Redirect `AppStdout` or `AppStderr` and set both `AppRotateFiles` and `AppRotateOnline` to `1`. Restart the service to load these settings. Run `nssmr rotate <service>` for manual rotation, or set a size threshold for automatic rollover while the child runs.
 
-`rotate` returns once the Windows Service Control Manager (SCM) accepts the request. Check the `nssmr` event log entries for rotation errors.
+`rotate` returns once the Windows Service Control Manager (SCM) accepts the request. The wrapper coalesces repeat requests into at most one pending rotation. Check the `nssmr` event log entries for rotation errors.
 
 ## Service metadata and identity
 

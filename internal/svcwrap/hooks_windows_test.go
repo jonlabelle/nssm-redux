@@ -105,15 +105,24 @@ func TestStopCancelsHookLogPreparationDuringRestart(t *testing.T) {
 	service := config.Default("cancel-preparation-test")
 	service.Directory = t.TempDir()
 	service.StdoutPath = "worker.log"
+	service.StderrPath = "worker-error.log"
 	service.RedirectHook = true
 	service.Logging = config.LogRotationSettings{Enabled: true, RotateDelay: time.Hour}
+	service.Hooks[config.HookStopPre] = "echo stop output & echo stop error 1>&2"
 	if err := os.WriteFile(filepath.Join(service.Directory, service.StdoutPath), []byte("existing output"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	stderr := filepath.Join(service.Directory, service.StderrPath)
+	if err := os.WriteFile(stderr, []byte("existing error log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	handler := &serviceHandler{ctx: ctx}
-	hooks := &hookRunner{cfg: service}
+	hooks := &hookRunner{
+		cfg: service, state: &serviceState{}, serviceStart: time.Now(),
+		logger: &serviceLogger{fallback: log.New(io.Discard, "", 0)},
+	}
 	requests := make(chan svc.ChangeRequest, 1)
-	changes := make(chan svc.Status, 1)
+	changes := make(chan svc.Status, 4)
 	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop}
 	type preparationResult struct {
 		stop string
@@ -125,22 +134,7 @@ func TestStopCancelsHookLogPreparationDuringRestart(t *testing.T) {
 		finished <- preparationResult{stop, err}
 	}()
 
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		archives, err := filepath.Glob(filepath.Join(service.Directory, "worker-*.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(archives) != 0 {
-			break
-		}
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			t.Fatal("log preparation did not reach the rotation delay")
-		}
-	}
+	archive := waitForLogArchive(t, ctx, filepath.Join(service.Directory, "worker-[0-9]*.log"))
 
 	requests <- svc.ChangeRequest{Cmd: svc.Stop}
 	select {
@@ -150,6 +144,97 @@ func TestStopCancelsHookLogPreparationDuringRestart(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Stop did not cancel the startup rotation delay")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		finishService(requests, changes, hooks, nil, "STOP")
+	}()
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("stop hook or shutdown did not finish")
+	}
+	for path, want := range map[string]string{
+		archive: "existing output",
+		filepath.Join(service.Directory, service.StdoutPath): "stop output",
+		stderr: "existing error log\nstop error",
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(data), want) {
+			t.Errorf("log %s = %q, %v, want %q", path, data, err, want)
+		}
+	}
+}
+
+func waitForLogArchive(t *testing.T, ctx context.Context, pattern string) string {
+	t.Helper()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		archives, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(archives) != 0 {
+			return archives[0]
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatalf("no log archives matched %q", pattern)
+		}
+	}
+}
+
+func TestRotationRequestsCoalesce(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	service := config.Default("coalesced-rotate-test")
+	service.Directory = t.TempDir()
+	service.StdoutPath = "worker.log"
+	service.RedirectHook = true
+	service.Logging = config.LogRotationSettings{Enabled: true, Online: true, RotateDelay: time.Hour}
+	service.Hooks[config.HookRotatePost] = "echo finished-rotation"
+	output, err := runtime.OpenOutput(ctx, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := &hookRunner{
+		cfg: service, state: &serviceState{}, serviceStart: time.Now(), output: output,
+		logger: &serviceLogger{fallback: log.New(io.Discard, "", 0)},
+	}
+	defer func() {
+		hooks.stopRotations()
+		hooks.closeOutput()
+	}()
+	request := svc.ChangeRequest{Cmd: rotateControl}
+	hooks.handleRuntimeControl(request, nil)
+	pattern := filepath.Join(service.Directory, "worker-*.log")
+	waitForLogArchive(t, ctx, pattern)
+	for range 50 {
+		hooks.handleRuntimeControl(request, nil)
+	}
+	hooks.outputMu.Lock()
+	workers, pending := hooks.outputHooks, hooks.rotationPending != nil
+	hooks.outputMu.Unlock()
+	if workers != 1 || !pending {
+		t.Fatalf("rotation workers = %d, pending = %t, want one worker with one queued rotation", workers, pending)
+	}
+	// Archive names include milliseconds, so keep the two rollover times distinct.
+	time.Sleep(20 * time.Millisecond)
+	output.SkipRotationDelay()
+	if idle := hooks.pendingOutputHooks(); idle != nil {
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			t.Fatal("coalesced rotation did not finish")
+		}
+	}
+	if archives, err := filepath.Glob(pattern); err != nil || len(archives) != 2 {
+		t.Fatalf("archives = %q, %v, want two rotations", archives, err)
 	}
 }
 

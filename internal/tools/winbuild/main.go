@@ -106,8 +106,7 @@ func resolvePackageDir(source string) (string, error) {
 	output, err := cmd.Output()
 	if err != nil {
 		stderr := ""
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) {
+		if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
 			stderr = strings.TrimSpace(string(exitError.Stderr))
 		}
 		if stderr != "" {

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -89,13 +90,9 @@ func (s *Service) Clone() Service {
 	clone.EnvironmentExtra = append([]string(nil), s.EnvironmentExtra...)
 	clone.Dependencies = append([]string(nil), s.Dependencies...)
 	clone.ExitActions = make(map[int]ExitAction, len(s.ExitActions))
-	for code, action := range s.ExitActions {
-		clone.ExitActions[code] = action
-	}
+	maps.Copy(clone.ExitActions, s.ExitActions)
 	clone.Hooks = make(map[Hook]string, len(s.Hooks))
-	for hook, command := range s.Hooks {
-		clone.Hooks[hook] = command
-	}
+	maps.Copy(clone.Hooks, s.Hooks)
 	return clone
 }
 

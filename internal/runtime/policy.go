@@ -25,10 +25,7 @@ func DecideRestart(service config.Service, runtime time.Duration, consecutiveFas
 
 	if service.ThrottleDelay > 0 && runtime < service.ThrottleDelay {
 		decision.ConsecutiveFast = consecutiveFast + 1
-		backoff := time.Second << decision.ConsecutiveFast
-		if backoff > maxThrottleDelay {
-			backoff = maxThrottleDelay
-		}
+		backoff := min(time.Second<<decision.ConsecutiveFast, maxThrottleDelay)
 		decision.Delay = backoff
 	} else {
 		decision.ConsecutiveFast = 0

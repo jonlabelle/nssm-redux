@@ -122,7 +122,7 @@ func ParseAffinityMask(raw string) (AffinityMask, error) {
 	}
 
 	var mask AffinityMask
-	for _, token := range strings.Split(raw, ",") {
+	for token := range strings.SplitSeq(raw, ",") {
 		token = strings.TrimSpace(token)
 		if token == "" {
 			return 0, fmt.Errorf("invalid affinity mask %q", raw)

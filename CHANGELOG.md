@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.1](https://github.com/jonlabelle/nssm-redux/compare/v1.3.0...v1.3.1) (2026-12-30)
+
+### Bug Fixes
+
+* **ci:** scan Windows code with the project Go version ([c0aa838](https://github.com/jonlabelle/nssm-redux/commit/c0aa8384a39929fd2ae7574079330eafb39e7283))
+
 ## [1.3.0](https://github.com/jonlabelle/nssm-redux/compare/v1.2.1...v1.3.0) (2026-12-29)
 
 ### Features

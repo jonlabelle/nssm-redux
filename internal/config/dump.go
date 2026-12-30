@@ -29,6 +29,12 @@ func DumpCommands(program string, service Service, targetName string) ([]string,
 		commands = append(commands, support.JoinCommandLine(args))
 	}
 
+	addDelay := func(setting Setting, value, defaultValue time.Duration) {
+		if value != defaultValue {
+			add(program, "set", targetName, string(setting), Milliseconds(value))
+		}
+	}
+
 	defaults := Default(service.Name)
 	if service.Arguments != "" {
 		add(program, "set", targetName, string(SettingAppParameters), service.Arguments)
@@ -52,12 +58,8 @@ func DumpCommands(program string, service Service, targetName string) ([]string,
 	for _, code := range service.SortedExitCodes() {
 		add(program, "set", targetName, string(SettingAppExit), strconv.Itoa(code), string(service.ExitActions[code]))
 	}
-	if service.RestartDelay != defaults.RestartDelay {
-		add(program, "set", targetName, string(SettingAppRestartDelay), Milliseconds(service.RestartDelay))
-	}
-	if service.ThrottleDelay != defaults.ThrottleDelay {
-		add(program, "set", targetName, string(SettingAppThrottle), Milliseconds(service.ThrottleDelay))
-	}
+	addDelay(SettingAppRestartDelay, service.RestartDelay, defaults.RestartDelay)
+	addDelay(SettingAppThrottle, service.ThrottleDelay, defaults.ThrottleDelay)
 	if service.Priority != defaults.Priority {
 		add(program, "set", targetName, string(SettingAppPriority), string(service.Priority))
 	}
@@ -67,15 +69,9 @@ func DumpCommands(program string, service Service, targetName string) ([]string,
 	if service.StopMethodSkip != defaults.StopMethodSkip {
 		add(program, "set", targetName, string(SettingAppStopMethodSkip), strconv.FormatUint(uint64(service.StopMethodSkip), 10))
 	}
-	if service.StopConsoleDelay != defaults.StopConsoleDelay {
-		add(program, "set", targetName, string(SettingAppStopMethodConsole), Milliseconds(service.StopConsoleDelay))
-	}
-	if service.StopWindowDelay != defaults.StopWindowDelay {
-		add(program, "set", targetName, string(SettingAppStopMethodWindow), Milliseconds(service.StopWindowDelay))
-	}
-	if service.StopThreadsDelay != defaults.StopThreadsDelay {
-		add(program, "set", targetName, string(SettingAppStopMethodThreads), Milliseconds(service.StopThreadsDelay))
-	}
+	addDelay(SettingAppStopMethodConsole, service.StopConsoleDelay, defaults.StopConsoleDelay)
+	addDelay(SettingAppStopMethodWindow, service.StopWindowDelay, defaults.StopWindowDelay)
+	addDelay(SettingAppStopMethodThreads, service.StopThreadsDelay, defaults.StopThreadsDelay)
 	for _, hook := range SupportedHooks() {
 		if command := service.Hooks[hook]; strings.TrimSpace(command) != "" {
 			add(program, "set", targetName, string(SettingAppEvents), string(hook), command)
@@ -99,9 +95,7 @@ func DumpCommands(program string, service Service, targetName string) ([]string,
 	if service.Logging.SizeHigh() != 0 {
 		add(program, "set", targetName, string(SettingAppRotateBytesHigh), strconv.FormatUint(uint64(service.Logging.SizeHigh()), 10))
 	}
-	if service.Logging.RotateDelay != defaults.Logging.RotateDelay {
-		add(program, "set", targetName, string(SettingAppRotateDelay), Milliseconds(service.Logging.RotateDelay))
-	}
+	addDelay(SettingAppRotateDelay, service.Logging.RotateDelay, defaults.Logging.RotateDelay)
 	if service.Logging.TimestampLog != defaults.Logging.TimestampLog {
 		add(program, "set", targetName, string(SettingAppTimestampLog), boolString(service.Logging.TimestampLog))
 	}

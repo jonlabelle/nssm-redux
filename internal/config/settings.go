@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,11 +89,6 @@ var settingSpecs = []SettingSpec{
 	{Name: SettingStart},
 	{Name: SettingDependOnService, MultiValue: true},
 	{Name: SettingDependOnGroup, MultiValue: true},
-}
-
-// SupportedSettings returns the supported settings in CLI order.
-func SupportedSettings() []SettingSpec {
-	return slices.Clone(settingSpecs)
 }
 
 // LookupSetting finds a supported setting by name.

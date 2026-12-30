@@ -238,7 +238,7 @@ func Generate(cfg Config, machine Machine) ([]byte, error) {
 
 // FixedVersionWarnings reports fixed-version fields that will resolve to 0.0.0.0
 // because they do not contain a numeric version prefix.
-func (c Config) FixedVersionWarnings() ([]string, error) {
+func (c *Config) FixedVersionWarnings() ([]string, error) {
 	checks := []struct {
 		fixedField  string
 		fixedValue  string

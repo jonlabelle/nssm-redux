@@ -360,30 +360,36 @@ func saveParameters(service config.Service) error {
 	}
 	defer func() { _ = key.Close() }()
 
-	if err := setExpandString(key, string(config.SettingApplication), service.Executable); err != nil {
-		return err
+	expandStringValues := []struct {
+		name  string
+		value string
+	}{
+		{string(config.SettingApplication), service.Executable},
+		{string(config.SettingAppParameters), service.Arguments},
+		{string(config.SettingAppDirectory), service.Directory},
+		{string(config.SettingAppStdin), service.StdinPath},
+		{string(config.SettingAppStdout), service.StdoutPath},
+		{string(config.SettingAppStderr), service.StderrPath},
 	}
-	if err := setExpandString(key, string(config.SettingAppParameters), service.Arguments); err != nil {
-		return err
+	for _, value := range expandStringValues {
+		if err := setExpandString(key, value.name, value.value); err != nil {
+			return err
+		}
 	}
-	if err := setExpandString(key, string(config.SettingAppDirectory), service.Directory); err != nil {
-		return err
+
+	multiStringValues := []struct {
+		name   string
+		values []string
+	}{
+		{string(config.SettingAppEnvironment), service.Environment},
+		{string(config.SettingAppEnvironmentExtra), service.EnvironmentExtra},
 	}
-	if err := setStrings(key, string(config.SettingAppEnvironment), service.Environment); err != nil {
-		return err
+	for _, value := range multiStringValues {
+		if err := setStrings(key, value.name, value.values); err != nil {
+			return err
+		}
 	}
-	if err := setStrings(key, string(config.SettingAppEnvironmentExtra), service.EnvironmentExtra); err != nil {
-		return err
-	}
-	if err := setExpandString(key, string(config.SettingAppStdin), service.StdinPath); err != nil {
-		return err
-	}
-	if err := setExpandString(key, string(config.SettingAppStdout), service.StdoutPath); err != nil {
-		return err
-	}
-	if err := setExpandString(key, string(config.SettingAppStderr), service.StderrPath); err != nil {
-		return err
-	}
+
 	if err := setMilliseconds(key, string(config.SettingAppRestartDelay), service.RestartDelay, 0); err != nil {
 		return err
 	}

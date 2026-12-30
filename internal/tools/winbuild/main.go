@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -14,6 +15,13 @@ import (
 const versionVariable = "github.com/jonlabelle/nssm-redux/internal/cli.Version"
 
 func main() {
+	if err := run(); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	var (
 		source          string
 		output          string
@@ -30,47 +38,47 @@ func main() {
 	flag.Parse()
 
 	if output == "" {
-		fail("missing required -out argument")
+		return errors.New("missing required -out argument")
 	}
 	if arch == "" {
-		fail("missing required -arch argument")
+		return errors.New("missing required -arch argument")
 	}
 
 	machine, err := versioninfo.MachineForGOARCH(arch)
 	if err != nil {
-		fail(err.Error())
+		return err
 	}
 
 	cfg, err := versioninfo.LoadConfig(versionInfoPath)
 	if err != nil {
-		fail(err.Error())
+		return err
 	}
 	cfg.ApplyDefaults(version, filepath.Base(output))
 	warnings, err := cfg.FixedVersionWarnings()
 	if err != nil {
-		fail(err.Error())
+		return err
 	}
 	for _, warning := range warnings {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", warning)
+		_, _ = fmt.Fprintf(os.Stderr, "warning: %s\n", warning)
 	}
 
 	resourceObject, err := versioninfo.Generate(cfg, machine)
 	if err != nil {
-		fail(err.Error())
+		return err
 	}
 
 	sourceDir, err := resolvePackageDir(source)
 	if err != nil {
-		fail(err.Error())
+		return err
 	}
 
 	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
-		failf("create output directory: %v", err)
+		return fmt.Errorf("create output directory: %w", err)
 	}
 
 	resourcePath := filepath.Join(sourceDir, fmt.Sprintf("zz_versioninfo_windows_%s.syso", arch))
 	if err := os.WriteFile(resourcePath, resourceObject, 0o644); err != nil {
-		failf("write generated version resource %q: %v", resourcePath, err)
+		return fmt.Errorf("write generated version resource %q: %w", resourcePath, err)
 	}
 	defer func() {
 		_ = os.Remove(resourcePath)
@@ -87,8 +95,10 @@ func main() {
 	)
 
 	if err := cmd.Run(); err != nil {
-		failf("go build failed: %v", err)
+		return fmt.Errorf("go build failed: %w", err)
 	}
+
+	return nil
 }
 
 func resolvePackageDir(source string) (string, error) {
@@ -96,7 +106,8 @@ func resolvePackageDir(source string) (string, error) {
 	output, err := cmd.Output()
 	if err != nil {
 		stderr := ""
-		if exitError, ok := err.(*exec.ExitError); ok {
+		var exitError *exec.ExitError
+		if errors.As(err, &exitError) {
 			stderr = strings.TrimSpace(string(exitError.Stderr))
 		}
 		if stderr != "" {
@@ -111,13 +122,4 @@ func resolvePackageDir(source string) (string, error) {
 	}
 
 	return dir, nil
-}
-
-func fail(message string) {
-	fmt.Fprintln(os.Stderr, message)
-	os.Exit(1)
-}
-
-func failf(format string, args ...any) {
-	fail(fmt.Sprintf(format, args...))
 }

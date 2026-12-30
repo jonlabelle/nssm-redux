@@ -17,20 +17,20 @@ jobs:
       - name: Check out code
         uses: actions/checkout@main
 
-      - name: Set up Go
-        uses: actions/setup-go@main
-        with:
-          go-version-file: go.mod
-          cache: false
-
       - id: govulncheck
         uses: golang/govulncheck-action@v1
+        env:
+          GOOS: windows
         with:
+          # Clear the action's default version so setup-go reads go.mod.
+          go-version-input: ''
+          go-version-file: go.mod
+          check-latest: false
+          cache: false
           # Let actions/checkout above check-out the correct SHA
           repo-checkout: false
           go-package: ./...
-          # SARIF exit code is always 0, so vulnerabilities won't fail this step;
-          # they're surfaced instead in GitHub Security > Code scanning.
+          # SARIF mode succeeds when the scan finds vulnerabilities.
           output-format: sarif
           output-file: govulncheck.sarif
 
